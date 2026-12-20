@@ -1,0 +1,13 @@
+{
+  "name": "qingji-study-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "轻记复习：测绘遥感期末碎片化刷题独立安卓应用",
+  "dependencies": {
+    "@capacitor/core": "^6.1.2"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/cli": "^6.1.2"
+  }
+}

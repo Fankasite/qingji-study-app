@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qingji-study-pwa-v6';
+const CACHE_NAME = 'qingji-study-pwa-v7';
 const ASSETS = [
   './',
   './index.html',
@@ -8,11 +8,15 @@ const ASSETS = [
   './js/app.js',
   './js/parser.js',
   './js/srs.js',
+  './js/ai_generator.js',
   './js/expanded_banks.js',
   './js/diagrams.js',
   './js/banks/insar_mine.js',
   './js/banks/modeling3d_mine.js',
-  './js/banks/photogrammetry_mine.js'
+  './js/banks/photogrammetry_mine.js',
+  './lib/mammoth.browser.min.js',
+  './lib/pdf.min.js',
+  './lib/pdf.worker.min.js'
 ];
 
 self.addEventListener('install', event => {

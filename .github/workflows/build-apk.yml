@@ -1,0 +1,73 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Prepare web assets into www/
+        run: |
+          mkdir -p www
+          cp index.html styles.css manifest.json icon.svg sw.js www/
+          cp -r js www/
+          cp -r lib www/
+
+      - name: Install Capacitor dependencies
+        run: npm install
+
+      - name: Add and sync Android platform
+        run: |
+          npx cap add android
+          npx cap sync android
+
+      - name: Build standalone Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Copy APK to release filename
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk qingji-study-app.apk
+          ls -lh qingji-study-app.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qingji-study-app-apk
+          path: qingji-study-app.apk
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="apk-latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" qingji-study-app.apk --clobber
+          else
+            gh release create "$TAG" qingji-study-app.apk \
+              --title "轻记复习 · 独立安卓 APK 安装包" \
+              --notes "直接下载 qingji-study-app.apk 安装到安卓手机即可离线使用（支持方案一零费用复制导入与方案二 Gemini/DeepSeek AI 全自动导入 Word/PDF）。"
+          fi

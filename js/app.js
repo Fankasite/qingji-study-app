@@ -8,6 +8,8 @@
  */
 
 import {
+  extractTextFromDocx,
+  extractTextFromPdf,
   parseStudyMaterial,
   truncateOption,
   AI_EXPORT_PROMPT
@@ -22,6 +24,7 @@ import {
 } from './srs.js';
 
 import { DIAGRAMS } from './diagrams.js';
+import { AI_PROVIDERS, generateQuizWithAI } from './ai_generator.js';
 
 class FlashStudyApp {
   constructor() {
@@ -388,11 +391,15 @@ class FlashStudyApp {
     document.getElementById('md-ok').onclick = () => this.closeSheet();
   }
 
-  // ==================== Tab 3：我的（设置、AI 提示词与备份） ====================
+  // ==================== Tab 3：我的（AI 接口设置、提示词、导入说明与备份） ====================
   renderSettingsTab() {
     this.dom.topTitle.textContent = '我的';
-    this.dom.topRight.innerHTML = '';
-    const { batchSize, darkMode } = this.store.data.settings;
+    this.dom.topRight.innerHTML = `<button class="btn btn-soft btn-sm" id="btn-top-guide">导入说明</button>`;
+    document.getElementById('btn-top-guide').onclick = () => this.openImportGuideModal();
+
+    const { batchSize, darkMode, ai } = this.store.data.settings;
+    const prov = ai?.provider || 'gemini';
+    const provInfo = AI_PROVIDERS[prov] || AI_PROVIDERS.gemini;
 
     this.dom.mainView.innerHTML = `
       <div class="card">
@@ -416,20 +423,42 @@ class FlashStudyApp {
         </div>
       </div>
 
+      <!-- 方案二：DeepSeek / 大模型 API 本地安全配置 -->
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:14px;">AI 全自动出题配置（方案二）</strong>
+          <span class="type-badge" style="${ai?.apiKey ? 'background:var(--green-soft);color:var(--green);' : ''}">
+            ${ai?.apiKey ? '已配置 Key' : '未配置（可免费用方案一）'}
+          </span>
+        </div>
+        <div style="font-size:12px;color:var(--text-sub);line-height:1.5;">
+          Key 仅保存在你本机存储中，绝不上传服务器；导出备份分享给同学时会自动清空 Key。
+        </div>
+        <select class="select-input" id="ai-provider">
+          ${Object.entries(AI_PROVIDERS)
+            .map(([k, v]) => `<option value="${k}" ${prov === k ? 'selected' : ''}>${escapeHtml(v.name)}</option>`)
+            .join('')}
+        </select>
+        <input class="text-input" id="ai-apikey" type="password" value="${escapeHtml(ai?.apiKey || '')}" placeholder="粘贴你的 API Key（如 sk-...）" />
+        <input class="text-input" id="ai-url" value="${escapeHtml(ai?.apiUrl || provInfo.url)}" placeholder="接口地址 (https://...)" />
+        <input class="text-input" id="ai-model" value="${escapeHtml(ai?.model || provInfo.model)}" placeholder="模型名称 (如 deepseek-chat)" />
+        <button class="btn btn-primary btn-sm btn-block" id="btn-save-ai">保存 AI 配置</button>
+      </div>
+
+      <!-- 方案一：零费用免费 AI 专用提示词 -->
       <div class="card">
-        <div style="font-size:14px;font-weight:700;">以后有新课怎么加高质量题库？</div>
-        <div style="font-size:12px;color:var(--text-sub);margin-top:4px;line-height:1.6;">
-          1. 直接把新课 Word/PDF 发给 AI（或发给我），附上下面这段提示词让 AI 精编标准试题；<br/>
-          2. 把生成的规范题文本或 JSON 粘贴进「+ 导入题库」即可，绝不乱拼选项！
+        <div style="font-size:14px;font-weight:700;">方案一 · 零费用 AI 出题提示词</div>
+        <div style="font-size:12px;color:var(--text-sub);margin-top:4px;line-height:1.5;">
+          没有 API 的同学：直接把 Word/PDF 发给豆包、DeepSeek 或 Kimi 手机 App 并附上这段话，把生成的试题复制粘贴进「+ 导入题库」即可：
         </div>
         <pre class="prompt-pre">${escapeHtml(AI_EXPORT_PROMPT)}</pre>
         <button class="btn btn-soft btn-block btn-sm" id="btn-copy-prompt">一键复制 AI 出题提示词</button>
       </div>
 
       <div class="card">
-        <div style="font-size:14px;font-weight:700;margin-bottom:10px;">学习进度与题库备份</div>
+        <div style="font-size:14px;font-weight:700;margin-bottom:10px;">学习进度与题库分享备份</div>
         <div style="display:flex;gap:10px;">
-          <button class="btn btn-outline btn-sm" style="flex:1" id="btn-export-json">导出备份 (.json)</button>
+          <button class="btn btn-outline btn-sm" style="flex:1" id="btn-export-json">导出备份/分享 (.json)</button>
           <button class="btn btn-outline btn-sm" style="flex:1" id="btn-import-json">恢复备份</button>
           <input type="file" id="input-import-json" accept=".json" class="hidden" />
         </div>
@@ -449,6 +478,29 @@ class FlashStudyApp {
       this.renderSettingsTab();
     };
 
+    const provSel = document.getElementById('ai-provider');
+    const urlInput = document.getElementById('ai-url');
+    const modelInput = document.getElementById('ai-model');
+    provSel.onchange = () => {
+      const p = AI_PROVIDERS[provSel.value];
+      if (p && provSel.value !== 'custom') {
+        urlInput.value = p.url;
+        modelInput.value = p.model;
+      }
+    };
+
+    document.getElementById('btn-save-ai').onclick = () => {
+      this.store.data.settings.ai = {
+        provider: provSel.value,
+        apiUrl: urlInput.value.trim(),
+        model: modelInput.value.trim(),
+        apiKey: document.getElementById('ai-apikey').value.trim()
+      };
+      this.store.save();
+      this.showToast('AI 配置已保存在本机');
+      this.renderSettingsTab();
+    };
+
     document.getElementById('btn-copy-prompt').onclick = async () => {
       try {
         await navigator.clipboard.writeText(AI_EXPORT_PROMPT);
@@ -463,10 +515,10 @@ class FlashStudyApp {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `轻记复习备份_${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `轻记复习题库备份_${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      this.showToast('备份已导出');
+      this.showToast('已导出（已自动清除个人 Key）');
     };
 
     const jsonInput = document.getElementById('input-import-json');
@@ -487,54 +539,176 @@ class FlashStudyApp {
     };
   }
 
-  // ==================== 规范题库导入页（仅收高质量标准题块 / JSON，绝不乱拼选项） ====================
-  openImportSheet() {
+  // ==================== 「如何导入复习资料？」双方案引导说明弹窗 ====================
+  openImportGuideModal(onSelectMethod = null) {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'guide-backdrop';
+    backdrop.innerHTML = `
+      <div class="guide-modal">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:16px;">如何添加新课程复习资料？</strong>
+          <button class="icon-btn" id="gd-close">关闭</button>
+        </div>
+        <div style="font-size:12.5px;color:var(--text-sub);line-height:1.55;">
+          为保证出题质量（绝不出现乱切公式、乱拼选项），本 APP 提供 <strong>两种高质量导入方式</strong>，请按需选用：
+        </div>
+
+        <div class="guide-method-card highlight">
+          <span class="guide-tag">方案二 · AI 全自动导入（有 API Key 推荐）</span>
+          <strong style="font-size:14px;">直接上传 Word / PDF，Gemini / 大模型自动精编考题</strong>
+          <div class="guide-steps">
+            1. 适用人群：有 Google Gemini（免费额度）、DeepSeek 或智谱 API Key 的同学；<br/>
+            2. 操作步骤：填一次 API Key（仅存本机）→ 选择手机里的 <strong>.docx / .pdf</strong> 复习资料 → 点击「开始 AI 自动出题」；<br/>
+            3. 效果：自动分章精编单选、多选、填空、判断改错、大题，并附带老师错因诊断！
+          </div>
+          ${onSelectMethod ? '<button class="btn btn-primary btn-sm" id="gd-go-auto">使用方案二（AI 全自动）</button>' : ''}
+        </div>
+
+        <div class="guide-method-card">
+          <span class="guide-tag green">方案一 · 零费用手动法（所有同学免费通用）</span>
+          <strong style="font-size:14px;">用免费豆包 / DeepSeek App 出题，复制粘进来</strong>
+          <div class="guide-steps">
+            1. 适用人群：没有 API Key、想完全零费用加课的同学；<br/>
+            2. 操作步骤：① 点「一键复制提示词」→ ② 把 Word/PDF 发给手机里的豆包、DeepSeek 或 Kimi 并附上提示词 → ③ 复制生成的标准试题文本，粘贴到本页即可一键入库！<br/>
+            3. 也可以直接导入同学分享的 <strong>.json 题库包</strong>。
+          </div>
+          ${onSelectMethod ? '<button class="btn btn-outline btn-sm" id="gd-go-manual">使用方案一（零费用粘贴）</button>' : ''}
+        </div>
+
+        ${!onSelectMethod ? '<button class="btn btn-primary btn-block" id="gd-ok">我知道了</button>' : ''}
+      </div>
+    `;
+
+    this.dom.appShell.appendChild(backdrop);
+    const close = () => {
+      this.store.data.settings.seenImportGuide = true;
+      this.store.save();
+      backdrop.remove();
+    };
+    backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
+    backdrop.querySelector('#gd-close').onclick = close;
+    const okBtn = backdrop.querySelector('#gd-ok');
+    if (okBtn) okBtn.onclick = close;
+    const goAuto = backdrop.querySelector('#gd-go-auto');
+    if (goAuto) goAuto.onclick = () => { close(); onSelectMethod('auto'); };
+    const goManual = backdrop.querySelector('#gd-go-manual');
+    if (goManual) goManual.onclick = () => { close(); onSelectMethod('manual'); };
+  }
+
+  // ==================== 双方案导入页（方案二 AI全自动 Word/PDF + 方案一 零费用手动复制） ====================
+  openImportSheet(initialTab = null) {
+    const hasKey = !!(this.store.data.settings.ai?.apiKey);
+    let activeTab = initialTab || (hasKey ? 'auto' : 'manual'); // 'auto' | 'manual'
     let parsedCards = [];
-    let sourceLabel = '精编题库导入';
+    let sourceLabel = 'AI 精编导入';
+    let extractedDocText = '';
+    let selectedFileName = '';
+    let courseNameDraft = '';
+    let targetDeckDraft = '__new__';
+    let aiBusy = false;
+    let aiProgressMsg = '';
 
     const renderSheet = () => {
       const existingOpts = this.store.data.decks
-        .map(d => `<option value="${d.id}">追加到：${escapeHtml(d.name)}</option>`)
+        .map(d => `<option value="${d.id}" ${targetDeckDraft === d.id ? 'selected' : ''}>追加到：${escapeHtml(d.name)}</option>`)
         .join('');
+
+      const aiCfg = this.store.data.settings.ai || {};
+      const keyReady = !!(aiCfg.apiKey && aiCfg.apiKey.trim());
+
+      const methodPanelHtml =
+        activeTab === 'auto'
+          ? `
+            <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong style="font-size:13.5px;">Gemini / 大模型 API 状态</strong>
+                <span class="type-badge" style="${keyReady ? 'background:var(--green-soft);color:var(--green);' : 'background:var(--amber-soft);color:var(--amber);'}">
+                  ${keyReady ? '已就绪 · ' + escapeHtml(aiCfg.model || 'gemini-2.5-flash') : '待填写 API Key'}
+                </span>
+              </div>
+              <input class="text-input" id="imp-apikey" type="password" value="${escapeHtml(aiCfg.apiKey || '')}" placeholder="粘贴 Gemini (AIza...) 或其他模型 API Key（仅存本机）" />
+              <div style="display:flex;gap:8px;align-items:center;">
+                <select class="select-input" id="imp-provider" style="flex:1;padding:8px 10px;font-size:12.5px;">
+                  ${Object.entries(AI_PROVIDERS)
+                    .map(([k, v]) => `<option value="${k}" ${(aiCfg.provider || 'gemini') === k ? 'selected' : ''}>${escapeHtml(v.name)}</option>`)
+                    .join('')}
+                </select>
+                <button class="btn btn-outline btn-sm" id="btn-quick-save-key">保存 Key</button>
+              </div>
+            </div>
+
+            <label class="upload-box" for="file-auto-doc">
+              <strong>${selectedFileName ? `已选文件：${escapeHtml(selectedFileName)}` : '选择 Word (.docx) 或 PDF (.pdf) 复习资料'}</strong>
+              <span>${extractedDocText ? `已本地提取 ${extractedDocText.length} 字 · 可直接启动 AI 精编` : '本地提取文字后交给 AI 分段精编高质量考题（也支持 .txt/.md）'}</span>
+              <input type="file" id="file-auto-doc" accept=".docx,.pdf,.txt,.md" class="hidden" />
+            </label>
+
+            ${aiProgressMsg ? `<div class="ai-status-bar">${escapeHtml(aiProgressMsg)}</div>` : ''}
+
+            <button class="btn btn-primary btn-block" id="btn-run-ai" ${!extractedDocText || aiBusy ? 'disabled' : ''}>
+              ${aiBusy ? 'AI 正在按老师标准精编考题...' : '✨ 开始 AI 全自动精编考题（单选/多选/填空/判断/大题）'}
+            </button>
+          `
+          : `
+            <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+              <strong style="font-size:13.5px;color:var(--green);">方案一 · 零费用手动复制法（无需 API Key）</strong>
+              <div style="font-size:12px;color:var(--text-sub);line-height:1.55;">
+                ① 点下方复制提示词 → ② 把 Word/PDF 发给免费豆包/DeepSeek/Kimi 并附上提示词 → ③ 把 AI 生成的标准题粘贴到下面即可！
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-soft btn-sm" style="flex:1" id="btn-imp-copy-prompt">① 一键复制出题提示词</button>
+                <label class="btn btn-outline btn-sm" for="file-json-pack">导入 .json 包</label>
+                <input type="file" id="file-json-pack" accept=".json,.txt,.md" class="hidden" />
+              </div>
+            </div>
+
+            <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+              <label style="font-size:12px;font-weight:700;color:var(--text-sub);">粘贴豆包 / DeepSeek / Kimi 生成的标准试题文本</label>
+              <textarea class="textarea-input" id="paste-input" placeholder="[单选] 题干...&#10;A. 选项一&#10;B. 选项二&#10;C. 选项三&#10;D. 选项四&#10;答案：A&#10;解析：原理解析...&#10;&#10;[多选] 下列哪些属于...？&#10;A. 项一&#10;B. 项二&#10;C. 项三&#10;D. 干扰项&#10;答案：ABC"></textarea>
+              <button class="btn btn-soft btn-sm" id="btn-parse-text">解析上方试题并预览</button>
+            </div>
+          `;
+
+      const counts = {
+        single: parsedCards.filter(c => c.type === 'choice').length,
+        multi: parsedCards.filter(c => c.type === 'multi').length,
+        cloze: parsedCards.filter(c => c.type === 'cloze').length,
+        judge: parsedCards.filter(c => c.type === 'judge').length,
+        essay: parsedCards.filter(c => c.type === 'essay').length
+      };
 
       this.dom.sheetOverlay.innerHTML = `
         <div class="sheet-header">
           <button class="icon-btn" id="imp-back">← 返回</button>
-          <strong style="font-size:15px;">导入标准题库包</strong>
-          <span style="width:48px;"></span>
+          <strong style="font-size:15px;">导入新课程资料</strong>
+          <button class="btn btn-soft btn-sm" id="imp-guide-btn">导入说明</button>
         </div>
 
         <div class="sheet-body">
-          <div class="card" style="display:flex;flex-direction:column;gap:8px;">
-            <strong style="font-size:13px;color:var(--primary);">高质量出题说明</strong>
-            <div style="font-size:12px;color:var(--text-sub);line-height:1.6;">
-              为彻底杜绝“乱拼选项/截断公式”等低质题，本入口仅接收 <strong>AI 精编后的标准试题文本</strong>（带 [选择]/[填空]/[判断]/[论述] 标签）或 <strong>.json 题库包</strong>。
-            </div>
-            <label class="btn btn-soft btn-sm" for="file-json-pack">选择 .json 题库文件</label>
-            <input type="file" id="file-json-pack" accept=".json,.txt,.md" class="hidden" />
+          <div class="mode-pills">
+            <button class="mode-pill ${activeTab === 'auto' ? 'active' : ''}" data-imptab="auto">方案二 · AI全自动</button>
+            <button class="mode-pill ${activeTab === 'manual' ? 'active' : ''}" data-imptab="manual">方案一 · 零费用复制</button>
           </div>
 
-          <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-            <label style="font-size:12px;font-weight:700;color:var(--text-sub);">粘贴 AI 按提示词生成的标准试题文本</label>
-            <textarea class="textarea-input" id="paste-input" placeholder="[选择] 题干...&#10;A. 选项一&#10;B. 选项二&#10;C. 选项三&#10;D. 选项四&#10;答案：A&#10;解析：原理解析...&#10;&#10;[判断] 陈述句...&#10;答案：错误&#10;解析：错因与改错说明..."></textarea>
-            <button class="btn btn-soft btn-sm" id="btn-parse-text">预览解析结果</button>
-          </div>
+          ${methodPanelHtml}
 
           <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-            <label style="font-size:12px;font-weight:700;color:var(--text-sub);">保存到哪门课程</label>
+            <label style="font-size:12px;font-weight:700;color:var(--text-sub);">保存到哪门课程（课程间严格独立）</label>
             <select class="select-input" id="imp-target">
-              <option value="__new__">新建独立课程</option>
+              <option value="__new__" ${targetDeckDraft === '__new__' ? 'selected' : ''}>新建一门独立课程</option>
               ${existingOpts}
             </select>
-            <input class="text-input" id="imp-course-name" placeholder="输入课程名称" />
+            <input class="text-input ${targetDeckDraft !== '__new__' ? 'hidden' : ''}" id="imp-course-name" value="${escapeHtml(courseNameDraft)}" placeholder="输入课程名称（如：GNSS 原理与应用）" />
           </div>
 
           ${
             parsedCards.length > 0
               ? `
-                <div class="section-label"><span>已校验通过 ${parsedCards.length} 道标准题</span></div>
+                <div class="section-label">
+                  <span>已生成 ${parsedCards.length} 题（单${counts.single} 多${counts.multi} 填${counts.cloze} 判${counts.judge} 论${counts.essay}）</span>
+                </div>
                 ${parsedCards
-                  .slice(0, 40)
+                  .slice(0, 50)
                   .map(
                     (c, idx) => `
                     <div class="preview-item">
@@ -554,75 +728,182 @@ class FlashStudyApp {
         </div>
 
         <div class="rating-bar" style="grid-template-columns:1fr;">
-          <button class="btn btn-primary btn-block" id="btn-save-import" ${parsedCards.length === 0 ? 'disabled' : ''}>
-            确认导入 ${parsedCards.length} 道标准试题
+          <button class="btn btn-primary btn-block" id="btn-save-import" ${parsedCards.length === 0 || aiBusy ? 'disabled' : ''}>
+            确认导入 ${parsedCards.length} 道精编试题
           </button>
         </div>
       `;
 
       this.dom.sheetOverlay.classList.remove('hidden');
       document.getElementById('imp-back').onclick = () => this.closeSheet();
+      document.getElementById('imp-guide-btn').onclick = () =>
+        this.openImportGuideModal(chosen => {
+          activeTab = chosen;
+          renderSheet();
+        });
+
+      this.dom.sheetOverlay.querySelectorAll('[data-imptab]').forEach(btn => {
+        btn.onclick = () => {
+          if (aiBusy) return;
+          activeTab = btn.dataset.imptab;
+          renderSheet();
+        };
+      });
 
       const targetSelect = document.getElementById('imp-target');
       const nameInput = document.getElementById('imp-course-name');
-      targetSelect.onchange = () => nameInput.classList.toggle('hidden', targetSelect.value !== '__new__');
+      targetSelect.onchange = () => {
+        targetDeckDraft = targetSelect.value;
+        nameInput.classList.toggle('hidden', targetDeckDraft !== '__new__');
+      };
+      nameInput.oninput = () => { courseNameDraft = nameInput.value; };
 
-      document.getElementById('file-json-pack').onchange = async e => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        try {
-          const text = await file.text();
-          if (file.name.endsWith('.json')) {
-            const obj = JSON.parse(text);
-            const arr = Array.isArray(obj) ? obj : obj.cards;
-            if (!Array.isArray(arr)) throw new Error('JSON 需包含题目数组');
-            parsedCards = arr;
-            sourceLabel = `JSON · ${file.name}`;
-          } else {
-            parsedCards = parseStudyMaterial(text).filter(isValidStructuredCard);
-            sourceLabel = `文本 · ${file.name}`;
-          }
+      // ---- 方案二事件绑定 ----
+      if (activeTab === 'auto') {
+        const keyEl = document.getElementById('imp-apikey');
+        const provEl = document.getElementById('imp-provider');
+
+        const saveInlineKey = () => {
+          const pKey = provEl.value;
+          const pDef = AI_PROVIDERS[pKey] || AI_PROVIDERS.gemini;
+          const prev = this.store.data.settings.ai || {};
+          this.store.data.settings.ai = {
+            provider: pKey,
+            apiUrl: pKey === 'custom' ? (prev.apiUrl || '') : pDef.url,
+            model: pKey === 'custom' ? (prev.model || '') : pDef.model,
+            apiKey: keyEl.value.trim()
+          };
+          this.store.save();
+        };
+
+        document.getElementById('btn-quick-save-key').onclick = () => {
+          saveInlineKey();
+          this.showToast('API Key 已保存在本机');
           renderSheet();
-          document.getElementById('imp-course-name').value = file.name.replace(/\.[^.]+$/, '');
-          this.showToast(`已读取 ${parsedCards.length} 道标准试题`);
-        } catch (err) {
-          this.showToast(err.message || '读取失败');
-        }
-      };
+        };
 
-      document.getElementById('btn-parse-text').onclick = () => {
-        const raw = document.getElementById('paste-input').value;
-        const curName = document.getElementById('imp-course-name').value;
-        parsedCards = parseStudyMaterial(raw).filter(isValidStructuredCard);
-        renderSheet();
-        document.getElementById('paste-input').value = raw;
-        document.getElementById('imp-course-name').value = curName;
-        if (parsedCards.length === 0) {
-          this.showToast('未检测到标准 [选择]/[填空]/[判断]/[论述] 题块');
-        } else {
-          this.showToast(`解析成功：${parsedCards.length} 道标准试题`);
-        }
-      };
+        document.getElementById('file-auto-doc').onchange = async e => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          selectedFileName = file.name;
+          if (!courseNameDraft) courseNameDraft = file.name.replace(/\.[^.]+$/, '');
+          aiProgressMsg = `正在手机本地提取「${file.name}」的文字内容...`;
+          renderSheet();
+          try {
+            const ext = file.name.split('.').pop().toLowerCase();
+            if (ext === 'docx') extractedDocText = await extractTextFromDocx(file);
+            else if (ext === 'pdf') extractedDocText = await extractTextFromPdf(file);
+            else extractedDocText = await file.text();
+
+            sourceLabel = `AI精编 · ${file.name}`;
+            aiProgressMsg = `文字提取完成（共 ${extractedDocText.length} 字），请点击下方按钮开始 AI 全自动精编考题。`;
+            renderSheet();
+          } catch (err) {
+            aiProgressMsg = `文件提取失败：${err.message}`;
+            extractedDocText = '';
+            renderSheet();
+          }
+        };
+
+        document.getElementById('btn-run-ai').onclick = async () => {
+          saveInlineKey();
+          const cfg = this.store.data.settings.ai;
+          if (!cfg.apiKey) {
+            this.showToast('请先粘贴你的 DeepSeek API Key，或切换到方案一零费用导入');
+            return;
+          }
+          aiBusy = true;
+          aiProgressMsg = '正在连接大模型按章节精编考题...';
+          renderSheet();
+          try {
+            const cards = await generateQuizWithAI({
+              rawText: extractedDocText,
+              courseName: courseNameDraft || selectedFileName || '专业课',
+              aiConfig: cfg,
+              onProgress: (cur, tot, cnt) => {
+                aiProgressMsg = `AI 正在精编第 ${cur}/${tot} 章节段落（已生成 ${cnt} 道高质量考题）...`;
+                const bar = this.dom.sheetOverlay.querySelector('.ai-status-bar');
+                if (bar) bar.textContent = aiProgressMsg;
+              }
+            });
+            parsedCards = cards;
+            aiProgressMsg = `精编完成！共生成 ${cards.length} 道标准考题（含老师错因诊断），核对下方预览后点底部保存即可。`;
+            this.showToast(`AI 成功生成 ${cards.length} 道题`);
+          } catch (err) {
+            aiProgressMsg = `生成失败：${err.message}`;
+            this.showToast('AI 生成失败，请检查 Key 或网络');
+          } finally {
+            aiBusy = false;
+            renderSheet();
+          }
+        };
+      }
+
+      // ---- 方案一事件绑定 ----
+      if (activeTab === 'manual') {
+        document.getElementById('btn-imp-copy-prompt').onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(AI_EXPORT_PROMPT);
+            this.showToast('提示词已复制！发给豆包/DeepSeek即可出题');
+          } catch {
+            this.showToast('请前往「我的」页面手动复制提示词');
+          }
+        };
+
+        document.getElementById('file-json-pack').onchange = async e => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          try {
+            const text = await file.text();
+            if (file.name.endsWith('.json')) {
+              const obj = JSON.parse(text);
+              const arr = Array.isArray(obj) ? obj : obj.cards;
+              if (!Array.isArray(arr)) throw new Error('JSON 需包含题目数组');
+              parsedCards = arr;
+              sourceLabel = `JSON · ${file.name}`;
+            } else {
+              parsedCards = parseStudyMaterial(text).filter(isValidStructuredCard);
+              sourceLabel = `文本 · ${file.name}`;
+            }
+            if (!courseNameDraft) courseNameDraft = file.name.replace(/\.[^.]+$/, '');
+            renderSheet();
+            this.showToast(`已读取 ${parsedCards.length} 道标准试题`);
+          } catch (err) {
+            this.showToast(err.message || '读取失败');
+          }
+        };
+
+        document.getElementById('btn-parse-text').onclick = () => {
+          const raw = document.getElementById('paste-input').value;
+          parsedCards = parseStudyMaterial(raw).filter(isValidStructuredCard);
+          sourceLabel = '零费用 AI 精编粘贴';
+          renderSheet();
+          const pEl = document.getElementById('paste-input');
+          if (pEl) pEl.value = raw;
+          if (parsedCards.length === 0) {
+            this.showToast('未检测到 [单选]/[多选]/[填空]/[判断]/[论述] 标准格式');
+          } else {
+            this.showToast(`解析成功：${parsedCards.length} 道精编试题`);
+          }
+        };
+      }
 
       this.dom.sheetOverlay.querySelectorAll('[data-del-p]').forEach(btn => {
         btn.onclick = () => {
-          const curName = document.getElementById('imp-course-name').value;
           parsedCards.splice(Number(btn.dataset.delP), 1);
           renderSheet();
-          document.getElementById('imp-course-name').value = curName;
         };
       });
 
       document.getElementById('btn-save-import').onclick = () => {
         if (parsedCards.length === 0) return;
         const tagged = parsedCards.map(c => ({ ...c, origin: 'mine', originLabel: '我的资料' }));
-        const target = document.getElementById('imp-target').value;
-        if (target === '__new__') {
-          const name = document.getElementById('imp-course-name').value.trim() || '新导入课程';
+        if (targetDeckDraft === '__new__') {
+          const name = (courseNameDraft || '').trim() || '新导入课程';
           this.store.addDeck(name, sourceLabel, tagged);
-          this.showToast(`已新建课程「${name}」`);
+          this.showToast(`已新建并切换到「${name}」`);
         } else {
-          this.store.appendCardsToDeck(target, tagged);
+          this.store.appendCardsToDeck(targetDeckDraft, tagged);
           this.showToast(`已追加 ${tagged.length} 道题`);
         }
         this.sourceFilter = 'all';
@@ -632,6 +913,14 @@ class FlashStudyApp {
     };
 
     renderSheet();
+
+    // 首次进入导入页自动弹出「如何导入复习资料？」双方案清晰引导弹窗
+    if (!this.store.data.settings.seenImportGuide) {
+      this.openImportGuideModal(chosen => {
+        activeTab = chosen;
+        renderSheet();
+      });
+    }
   }
 
   // ==================== 课程题库清单管理页 ====================

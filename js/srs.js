@@ -120,7 +120,14 @@ export class StudyStore {
       return {
         ...this.createDefaultData(),
         ...parsed,
-        settings: { batchSize: 10, darkMode: false, ...(parsed.settings || {}) }
+        settings: {
+          ...this.createDefaultData().settings,
+          ...(parsed.settings || {}),
+          ai: {
+            ...this.createDefaultData().settings.ai,
+            ...(parsed.settings?.ai || {})
+          }
+        }
       };
     } catch {
       return this.createDefaultData();
@@ -140,7 +147,14 @@ export class StudyStore {
       },
       settings: {
         batchSize: 10,
-        darkMode: false
+        darkMode: false,
+        seenImportGuide: false,
+        ai: {
+          provider: 'gemini',
+          apiUrl: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
+          model: 'gemini-2.5-flash',
+          apiKey: ''
+        }
       }
     };
   }
@@ -250,7 +264,10 @@ export class StudyStore {
   }
 
   exportJSON() {
-    return JSON.stringify(this.data, null, 2);
+    // 导出备份/分享给同学时，自动剥离个人 API Key，绝对保护隐私与余额安全！
+    const safeCopy = JSON.parse(JSON.stringify(this.data));
+    if (safeCopy.settings?.ai) safeCopy.settings.ai.apiKey = '';
+    return JSON.stringify(safeCopy, null, 2);
   }
 
   importJSON(jsonStr) {
