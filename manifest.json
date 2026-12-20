@@ -1,0 +1,18 @@
+{
+  "name": "轻记 · 碎片化复习助手",
+  "short_name": "轻记复习",
+  "description": "导入 Word/PDF 复习资料，手机端极简碎片化刷题与艾宾浩斯记忆复习",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F5F7FA",
+  "theme_color": "#2563EB",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
