@@ -1,0 +1,140 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - 'downloads/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Prepare web assets into www/
+        run: |
+          mkdir -p www
+          cp index.html styles.css manifest.json icon.svg sw.js version.json www/
+          cp -r js www/
+          cp -r lib www/
+
+      - name: Install Capacitor dependencies
+        run: npm install
+
+      - name: Add and sync Android platform
+        run: |
+          npx cap add android
+          npx cap sync android
+          APP_VER=$(node -p "require('./version.json').version")
+          APP_BUILD=$(node -p "require('./version.json').build")
+          echo "Syncing Android versionCode=$APP_BUILD versionName=$APP_VER"
+          sed -i "s/versionCode [0-9]\+/versionCode $APP_BUILD/" android/app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"$APP_VER\"/" android/app/build.gradle
+
+      - name: Inject native in-app updater plugin and permissions
+        run: |
+          JAVA_DIR="android/app/src/main/java/com/qingji/studyapp"
+          mkdir -p "$JAVA_DIR"
+          cp native/android/QingjiUpdaterPlugin.java "$JAVA_DIR/"
+          cp native/android/MainActivity.java "$JAVA_DIR/"
+          node -e '
+            const fs = require("fs");
+            const mp = "android/app/src/main/AndroidManifest.xml";
+            let m = fs.readFileSync(mp, "utf8");
+            if (!m.includes("REQUEST_INSTALL_PACKAGES")) {
+              m = m.replace(
+                /<manifest([^>]*)>/,
+                "<manifest$1>\n    <uses-permission android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\" />"
+              );
+              fs.writeFileSync(mp, m, "utf8");
+            }
+            const fpDir = "android/app/src/main/res/xml";
+            fs.mkdirSync(fpDir, { recursive: true });
+            const fpXml = [
+              "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+              "<paths xmlns:android=\"http://schemas.android.com/apk/res/android\">",
+              "    <external-path name=\"my_images\" path=\".\" />",
+              "    <external-files-path name=\"my_external_files\" path=\".\" />",
+              "    <external-cache-path name=\"my_external_cache\" path=\".\" />",
+              "    <cache-path name=\"apk_updates\" path=\".\" />",
+              "    <files-path name=\"internal_files\" path=\".\" />",
+              "</paths>",
+              ""
+            ].join("\n");
+            fs.writeFileSync(fpDir + "/file_paths.xml", fpXml, "utf8");
+          '
+
+      - name: Configure fixed debug signing keystore (for seamless overwrite updates)
+        run: |
+          cp signing/debug.keystore android/app/qingji-debug.keystore
+          keytool -list -keystore android/app/qingji-debug.keystore -storepass android -alias androiddebugkey
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/build.gradle";
+            let g = fs.readFileSync(p, "utf8");
+            const block = [
+              "",
+              "    signingConfigs {",
+              "        debug {",
+              "            storeFile file(\"qingji-debug.keystore\")",
+              "            storePassword \"android\"",
+              "            keyAlias \"androiddebugkey\"",
+              "            keyPassword \"android\"",
+              "        }",
+              "    }",
+              ""
+            ].join("\n");
+            g = g.replace(/android\s*\{/, "android {" + block);
+            fs.writeFileSync(p, g, "utf8");
+          '
+
+      - name: Build standalone Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Copy and verify fixed APK signature
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk qingji-study-app.apk
+          ls -lh qingji-study-app.apk
+          CERT_INFO=$(keytool -printcert -jarfile qingji-study-app.apk)
+          echo "$CERT_INFO"
+          echo "$CERT_INFO" | grep -q "QingjiStudy" || (echo "ERROR: APK was NOT signed with fixed QingjiStudy keystore!" && exit 1)
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qingji-study-app-apk
+          path: qingji-study-app.apk
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="apk-latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" qingji-study-app.apk --clobber
+          else
+            gh release create "$TAG" qingji-study-app.apk \
+              --title "轻记复习 · 独立安卓 APK 安装包" \
+              --notes "直接下载 qingji-study-app.apk 安装到安卓手机即可离线使用（支持方案一零费用复制导入与方案二 Gemini/DeepSeek AI 全自动导入 Word/PDF）。"
+          fi

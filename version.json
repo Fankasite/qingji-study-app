@@ -1,0 +1,13 @@
+{
+  "version": "2.3.4",
+  "build": 15,
+  "minNativeBuild": 10,
+  "updatedAt": "2026-12-23",
+  "notes": [
+    "全面适配安卓平板（小米平板 / 华为平板等）横竖屏大屏布局：彻底消除横屏左右黑框与留白，横屏自动 4 列展开四大专项、多列排布知识卡分组与原图，刷题和看讲义按黄金阅读宽度居中舒展展示"
+  ],
+  "webBundleUrl": "https://fankasite.github.io/qingji-study-app/ota/web-bundle.zip",
+  "apkUrl": "https://fankasite.github.io/qingji-study-app/downloads/qingji-study-app.apk",
+  "fallbackApkUrl": "https://github.com/Fankasite/qingji-study-app/releases/download/apk-latest/qingji-study-app.apk",
+  "releaseUrl": "https://github.com/Fankasite/qingji-study-app/releases/tag/apk-latest"
+}

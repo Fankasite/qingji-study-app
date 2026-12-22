@@ -1,0 +1,13 @@
+{
+  "appId": "com.qingji.studyapp",
+  "appName": "轻记复习",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}
