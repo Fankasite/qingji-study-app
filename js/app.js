@@ -38,8 +38,8 @@ import { openAiTutorModal } from './ai_tutor.js';
 import { saveImageAsset, listDeckImages, deleteDeckImages, openImageLightbox, hydrateMediaContainers } from './media_store.js';
 import { generateQrSvg } from './qrcode_gen.js';
 
-const APP_VERSION = '2.3.4';
-const APP_BUILD = 15;
+const APP_VERSION = '2.3.5';
+const APP_BUILD = 16;
 const FEEDBACK_EMAIL = '3154474779@qq.com';
 const GITHUB_REPO_URL = 'https://github.com/Fankasite/qingji-study-app';
 const DIRECT_APK_URL = 'https://fankasite.github.io/qingji-study-app/downloads/qingji-study-app.apk';
@@ -47,6 +47,17 @@ const SAVED_SESSIONS_KEY = 'qingji_saved_sessions_v1';
 const SEEN_CHANGELOG_KEY = 'qingji_seen_changelog_build';
 
 const CHANGELOG_HISTORY = [
+  {
+    version: '2.3.5',
+    build: 16,
+    date: '2026-12-24',
+    items: [
+      '彻底重构「知识卡」为全书 100% 原子化全覆盖拆解：修复旧版复习资料只截取前两段、只出 5~8 张卡的问题，现逐章逐段把全部概念、定义、1/2/3/4 分点列举、公式与对比完整拆卡（背面支持清晰序号分条排版 + 重点高亮）',
+      '知识卡大厅新增「按章节顺序 / 打乱全书背诵」一键洗牌切换，打破按 PDF 位置死记的假象，真正独立强化记忆',
+      '老课程免重导福利：在「背知识卡」分组大厅新增「从本课复习资料全量重拆知识卡」按钮，直接基于已存讲义一键补齐全书知识卡（完整保留原有题库与错题本）',
+      '升级四大专项出题为「多维度一鱼多吃强化记忆」模式（同步升级豆包零费用提示词）：围绕全量必背考点从单/多选、填空、判断改错、分析论述多角度反复巩固，真实考卷题型继续在「整卷模拟考」中自由自定义'
+    ]
+  },
   {
     version: '2.3.4',
     build: 15,
@@ -814,9 +825,12 @@ class FlashStudyApp {
       </div>
 
       <!-- 四大专项训练：淡雅低饱和马卡龙微色块 + 统一 SVG 图标 -->
-      <div class="section-label">
-        <span>本课程四大专项</span>
+      <div class="section-label" style="margin-bottom:4px;">
+        <span>本课程四大专项 · 多角度强化记忆</span>
         <span style="color:var(--primary);cursor:pointer;" id="btn-manage-active">题库清单 (${allDeckCards.length})</span>
+      </div>
+      <div style="font-size:11.5px;color:var(--text-sub);margin:-2px 2px 8px;line-height:1.45;">
+        建议先背「知识卡」再刷四大专项反复巩固（真实考卷题型请在「整卷模拟考」自定义）
       </div>
 
       <div class="module-grid">

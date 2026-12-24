@@ -2143,3 +2143,69 @@ body.dark .fee-badge.paid { color: #FDBA74; }
     padding-bottom: calc(8px + env(safe-area-inset-bottom));
   }
 }
+
+/* ==================== v2.3.5 全量原子化知识卡排版 + 打乱洗牌 + 一键重拆 ==================== */
+.fc-order-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.fc-rebuild-card {
+  background: var(--surface);
+  border: 1.5px dashed var(--primary);
+  border-radius: 16px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fc-blank-pill {
+  display: inline-block;
+  padding: 0 8px;
+  margin: 0 2px;
+  border-radius: 6px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 800;
+  letter-spacing: 1px;
+}
+
+.fc-point-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 7px;
+  line-height: 1.65;
+}
+.fc-point-row:last-child {
+  margin-bottom: 0;
+}
+
+.fc-point-num {
+  flex-shrink: 0;
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 800;
+  text-align: center;
+  margin-top: 2px;
+}
+
+.fc-point-body {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.fc-point-line {
+  margin-bottom: 6px;
+  line-height: 1.7;
+}
+.fc-point-line:last-child {
+  margin-bottom: 0;
+}

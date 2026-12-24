@@ -656,6 +656,7 @@ export function parseFullImportPackage(rawText) {
       let front = fcMatch[1]?.trim() || '';
       let back = '';
       let tip = '';
+      let inBack = false;
       i++;
       while (i < lines.length) {
         const nextRaw = lines[i].trim();
@@ -664,14 +665,23 @@ export function parseFullImportPackage(rawText) {
         if (blockTagRe.test(nextNorm) || (/^#{1,4}\s+/.test(nextRaw) && !blockTagRe.test(nextNorm))) break;
 
         const fieldClean = normalizeFieldPrefix(nextRaw);
-        const fM = fieldClean.match(/^(?:正面|概念|问题|考点)[:：]\s*(.+)/);
-        const bM = fieldClean.match(/^(?:背面|要点|答案|定义|内容)[:：]\s*(.+)/);
+        const fM = fieldClean.match(/^(?:正面|概念|问题|考点)[:：]\s*(.*)/);
+        const bM = fieldClean.match(/^(?:背面|要点|答案|定义|内容)[:：]\s*(.*)/);
         const tM = fieldClean.match(/^(?:口诀|记忆提示|记忆技巧|提示|备注)[:：]\s*(.+)/);
-        if (fM) front = fM[1].trim();
-        else if (bM) back = back ? `${back}\n${bM[1].trim()}` : bM[1].trim();
-        else if (tM) tip = tM[1].trim();
-        else if (!back) front = front ? `${front} ${nextRaw}` : nextRaw;
-        else back += '\n' + nextRaw;
+        if (fM) {
+          inBack = false;
+          if (fM[1].trim()) front = fM[1].trim();
+        } else if (bM) {
+          inBack = true;
+          if (bM[1].trim()) back = back ? `${back}\n${bM[1].trim()}` : bM[1].trim();
+        } else if (tM) {
+          inBack = false;
+          tip = tM[1].trim();
+        } else if (inBack || back) {
+          back = back ? `${back}\n${nextRaw}` : nextRaw;
+        } else {
+          front = front ? `${front} ${nextRaw}` : nextRaw;
+        }
         i++;
       }
       const fClean = extractBoldAndClean(front);
@@ -883,8 +893,12 @@ export function truncateOption(str, maxLen = 46) {
   return s.length > maxLen ? s.slice(0, maxLen - 1) + '…' : s;
 }
 
-/** 方案一：通用 / 复习资料整理 + 知识卡 + 出题提示词 */
-export const AI_EXPORT_PROMPT = `你是一位严谨的大学专业课期末命题老师。请把上面这份复习资料整理为【复习资料 + 知识卡 + 期末试题】，严格按以下格式输出（绝不要把页码或半截公式当选项，干扰项必须是同类专业概念）：
+/** 方案一：通用 / 复习资料全量拆知识卡 + 多角度专项强化提示词 */
+export const AI_EXPORT_PROMPT = `你是一位深谙记忆规律的大学专业课金牌助教。请把上面这份复习资料整理为【复习资料 + 全量原子化知识卡 + 多角度强化专项题】，严格遵守以下两大铁律：
+1. 【知识卡必须 100% 全覆盖，绝不限量】：知识卡不是考题，而是把资料里每一个要背的定义、概念、1/2/3/4 分点列举（如四大方法/三大原则/五个步骤）、核心公式、对比区别全部拆成独立的 [知识卡]，一个考点都不许漏！背面凡是有多条要点的，请用 1. 2. 3. 逐行排整齐。
+2. 【四大专项鼓励“一鱼多吃”多角度强化】：单选/多选/填空/判断/论述不是在猜考卷题型，而是换不同角度反复巩固同一批核心考点！重要考点（如四种方法）完全可以同时做成多选题、填空题、判断改错题和分析论述题，不要拿页码或残缺公式凑选项。
+
+严格按以下标签格式输出：
 
 ## 章节名称
 
@@ -892,8 +906,12 @@ export const AI_EXPORT_PROMPT = `你是一位严谨的大学专业课期末命�
 - 核心定义与公式（关键词用 **加粗** 标出）
 - 常见易错点与对比要点
 
-[知识卡] 核心概念或公式名称？
-背面：精炼必背答案，核心词用 **加粗** 标出
+[知识卡] 清晰的考点提问或挖空引导（例如：xxx的 4 种核心方法分别是什么？）？
+背面：
+1. **方法一**：简要说明
+2. **方法二**：简要说明
+3. **方法三**：简要说明
+4. **方法四**：简要说明
 口诀：一句话记忆技巧（可选）
 
 [单选] 题干内容？
@@ -905,7 +923,7 @@ D. 选项四
 错因：B项错在xxx；C项错在xxx；D项错在xxx
 解析：一句话讲清为什么选A及核心原理
 
-[多选] 下列哪些属于xxx？（适合并列考点）
+[多选] 下列哪些属于xxx？（适合 1/2/3/4 并列考点强化）
 A. 正确项一
 B. 正确项二
 C. 正确项三
@@ -926,18 +944,20 @@ D. 干扰项
 答案：分点列出踩分答案，关键词用 **加粗** 标出
 解析：答题思路与易错提示`;
 
-/** 方案一：原始课件 PPT / 教材先总结再出题专用提示词（给豆包/DeepSeek App） */
-export const AI_PROMPT_COURSEWARE = `你是一位大学专业课教授。上面是我上传的原始课程 PPT / 教材内容，包含很多零碎页和过渡页。请你先帮我自动去噪，分两步完成：
-1. 先输出结构清晰的 [复习资料] 期末重点总结 和适合每日背诵的 [知识卡]；
-2. 再基于重点精编高质量的 [单选]、[多选]、[填空]、[判断]、[论述] 试题（严禁拿页码或残缺公式凑选项）。
+/** 方案一：原始课件 PPT / 教材先总结再全量拆卡 + 多角度强化出题专用提示词（给豆包/DeepSeek App） */
+export const AI_PROMPT_COURSEWARE = `你是一位大学专业课金牌助教。上面是我上传的原始课程 PPT / 教材内容，包含很多零碎页和过渡页。请你先自动去噪，分两步完成：
+1. 先输出结构清晰的 [复习资料] 期末重点总结，并把里面【全部必背知识点】（每一个概念、定义、1/2/3/4 分点列举、步骤、公式与对比）100% 全量拆成独立的 [知识卡]（不限张数，绝不漏考点）；
+2. 再围绕这批必背考点，采用“一鱼多吃”多角度强化记忆方式，编纂 [单选]、[多选]、[填空]、[判断]、[论述] 专项练习题（同一个重点完全可以同时出现在多选、填空、判断、论述里加深记忆，严禁拿页码或残缺公式凑选项）。
 
 严格按照如下标签格式输出：
 ## 章节名
 [复习资料] 本章重点总结
 （分点列出核心定义、必背公式、流程与易错对比）
 
-[知识卡] 概念/公式提问？
-背面：精炼必背结论（关键词用 **加粗**）
+[知识卡] 考点提问或挖空提示？
+背面：
+1. **要点一**...
+2. **要点二**...
 口诀：记忆小技巧
 
 [单选] 题干？

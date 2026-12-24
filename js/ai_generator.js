@@ -118,16 +118,20 @@ export function estimateImportCost({
 }) {
   const provKey = aiConfig?.provider || 'deepseek';
   const prov = AI_PROVIDERS[provKey] || AI_PROVIDERS.deepseek;
-  const estChunks = textChars > 0 ? Math.min(12, Math.max(1, Math.ceil(textChars / 2200))) : 0;
+  const estChunks = textChars > 0 ? Math.min(36, Math.max(1, Math.ceil(textChars / 2000))) : 0;
   const imgBatches = imageCount > 0 ? Math.ceil(imageCount / 2) : 0;
   const tokPerImg = prov.visionTokensPerImage || 800;
 
   // 1 中文字 ≈ 1.4 tokens；图片按各平台官方封顶/均值估算（如 DeepSeek 每图封顶 384 Tokens）
-  let baseIn = Math.round(textChars * 1.45) + imageCount * tokPerImg + (estChunks + imgBatches) * 500;
-  let baseOut = (estChunks + imgBatches) * 1800;
+  let baseIn = Math.round(textChars * 1.45) + imageCount * tokPerImg + (estChunks + imgBatches) * 550;
+  let baseOut = (estChunks + imgBatches) * 2000;
   if (importMode === 'courseware') {
-    baseIn = Math.round(baseIn * 1.6);
-    baseOut = Math.round(baseOut * 1.7);
+    baseIn = Math.round(baseIn * 1.75);
+    baseOut = Math.round(baseOut * 1.9);
+  } else if (importMode === 'review_doc') {
+    // 复习资料模式：第1步逐段全量原子化拆知识卡 + 第2步多角度一鱼多吃出四大专项题
+    baseIn = Math.round(baseIn * 1.85);
+    baseOut = Math.round(baseOut * 1.85);
   }
   const expIn = includeExpanded ? (useWebSearch ? 5500 : 1800) : 0;
   const expOut = includeExpanded ? 3200 : 0;
@@ -171,19 +175,21 @@ export function estimateImportCost({
   };
 }
 
-const QUIZ_SYSTEM_PROMPT = `你是一位严谨的大学专业课期末命题老师。请仔细阅读用户提供的课程复习资料片段，将其精编为高质量的碎片化刷题题库，严格输出纯 JSON 数组（不要输出任何额外解释文字或 Markdown 之外的内容）。
+const QUIZ_SYSTEM_PROMPT = `你是一位深谙记忆规律的大学专业课金牌助教。请仔细阅读用户提供的课程复习资料片段（以及对应的必背知识卡要点），编纂用于【多维度反复强化记忆】的四大专项练习题库，严格输出纯 JSON 数组（不要输出任何额外解释文字或 Markdown 之外的内容）。
 
-【严格命题规范】
-1. 严禁把页码、目录、标题编号、半截公式当成选项！所有干扰项必须是该学科内专业、合理、有迷惑性的同类概念或常见错误认知。
-2. 根据资料内容灵活出齐以下 5 种题型（每段约出 4~8 题，宁缺毋滥）：
+【核心出题理念：多维度强化记忆（一鱼多吃）】
+1. 重要声明：四大专项（选择/多选、填空、判断改错、分析论述）**不是在猜真实考卷会考什么题型**（真实考卷题型由学生在模拟考中自定义），而是用不同题型从辨认、精准回忆、排雷纠偏、完整输出四个角度反复巩固这批核心考点！
+2. **鼓励「一鱼多吃」**：同一个核心考点（尤其是“1. 2. 3. 4. 四种方法”、“三大原则”、“核心定义与公式”、“A与B对比”），**完全可以且非常推荐同时转化成多种题型进入不同专项**——例如一个“4种方法”的考点，既可以在多选题里考“以下哪几项属于该方法？”，也可以在填空题里挖空核心术语，也可以在判断改错题里故意篡改数量或名称让学生排雷，还可以在分析论述题里要求完整分点背出！
+3. 严禁硬凑无意义的边角料、页码、目录、标题编号或半截公式当选项！所有干扰项必须是该学科内专业、合理、有迷惑性的同类概念或常见错误认知。
+4. 每段按考点密度充分覆盖以下 5 种题型（一般 6~12 题，核心必背点务必多角度覆盖）：
    - "choice"（单选题）：4 个完整选项，answer 为正确选项完整文字，optionReasons 为对象（键为3个错误选项文字，值为一句话说明该项错在哪）。
-   - "multi"（多选题，特别适合“三大方程/四大特征/五种方法”等并列考点）：4~5 个选项，answer 为正确选项字符串数组（至少2项），optionReasons 解释干扰项为何错。
-   - "cloze"（填空题，适合核心定义/专有名词/关键公式）：prompt 中用 {{关键词}} 标出唯一挖空词，answer 和 clozeTarget 均填该关键词。
-   - "judge"（判断改错题）：prompt 为一句带【判断改错】的清晰陈述句（可设计常见易错陷阱），judgeAnswer 为布尔值 true 或 false，answer 填 "正确" 或 "错误"，explain 写清【对在哪/错在哪与改错说明】。
-   - "essay"（分析/论述/计算大题）：适合流程步骤、对比分析、计算例题，answer 分点给出踩分答案，keywords 为 3~5 个核心踩分关键词数组。
-3. 每道题必须包含：chapter（所属章节）、type、prompt、answer、explain（老师口吻讲清底层原理与记忆点）。如果资料里某页带有 [含原图：第X页] 且本题涉及该页图表，可附加字段 "refPage": "第X页" 以便自动关联原图。`;
+   - "multi"（多选题，特别适合“1/2/3/4 四种方法、三大特征、五大步骤”等并列考点）：4~5 个选项，answer 为正确选项字符串数组（至少2项），optionReasons 解释干扰项为何错。
+   - "cloze"（填空题，适合核心定义/专有名词/关键公式/并列条目中的关键项）：prompt 中用 {{关键词}} 标出唯一挖空词，answer 和 clozeTarget 均填该关键词。
+   - "judge"（判断改错题）：prompt 为一句带【判断改错】的清晰陈述句（可针对易混数字、条件、因果设计陷阱），judgeAnswer 为布尔值 true 或 false，answer 填 "正确" 或 "错误"，explain 写清【对在哪/错在哪与改错说明】。
+   - "essay"（分析/论述/计算大题）：适合完整分点列举、流程步骤、对比分析、计算例题，answer 用 1. 2. 3. 分点给出踩分答案，keywords 为 3~5 个核心踩分关键词数组。
+5. 每道题必须包含：chapter（所属章节）、type、prompt、answer、explain（老师口吻讲清底层原理与记忆点）。数学公式统一用 LaTeX 行内 \\(...\\) 格式。如果资料里某页带有 [含原图：第X页] 且本题涉及该页图表，可附加字段 "refPage": "第X页" 以便自动关联原图。`;
 
-const COURSEWARE_SUMMARY_PROMPT = `你是一位大学专业课金牌助教。用户提供的是原始课程 PPT、零碎教材段落或手写笔记照片。请你去除封面、致谢、重复废话，提炼为一份可直接背诵的期末重点复习资料与每日背诵知识卡，严格输出单个 JSON 对象（不要输出额外说明）：
+const COURSEWARE_SUMMARY_PROMPT = `你是一位大学专业课金牌助教。用户提供的是原始课程 PPT、零碎教材段落或手写笔记照片。请你去除封面、致谢、重复废话，提炼为一份可直接背诵的期末重点复习资料与【全量原子化知识卡】，严格输出单个 JSON 对象（不要输出额外说明）：
 
 {
   "sectionTitle": "本章/本讲主题名称",
@@ -191,17 +197,18 @@ const COURSEWARE_SUMMARY_PROMPT = `你是一位大学专业课金牌助教。用
   "flashcards": [
     {
       "chapter": "所属章节",
-      "front": "简明扼要的背诵正面（概念名/公式名/核心提问）",
-      "back": "精炼准确的背面记忆要点",
-      "keywords": ["关键词1", "关键词2"],
-      "tip": "一句话记忆口诀或避坑提示（可为空字符串）"
+      "front": "清晰的考点提问或关键挖空提示（一眼知道要背什么，如「影像匹配的 4 种核心方法分别是什么？」）",
+      "back": "完整精准的背面必背内容（凡是包含 1、2、3、4 分点列举的，必须用 \\n 逐条换行写清：1. ...\\n2. ...\\n3. ...）",
+      "keywords": ["核心记忆词1", "核心记忆词2", "核心记忆词3"],
+      "tip": "一句话记忆口诀或易混提示（没有则留空字符串）"
     }
   ]
 }
 
-要求：
+严格要求：
 1. 如果是图片/手写笔记，请务必准确识别所有手写文字、公式上下标以及手绘草图表达的物理/工程含义；
-2. 每段提炼 4~8 张高价值知识卡，适合像背单词一样每天碎片背诵。`;
+2. **知识卡不是做题，而是全量原子化拆分**：请把本段中**所有**值得背诵的定义、概念、1/2/3/4 分点列举、步骤流程、核心公式、对比差异**全部拆成独立的知识卡（绝不限量，本段有几个必背点就拆几张，绝不遗漏）**；
+3. 数学公式请使用规范的 LaTeX 行内 \\(...\\) 格式以便原生高清渲染。`;
 
 const PAST_EXAM_SYSTEM_PROMPT = `你是一位大学专业课阅卷老师。用户提供的是老师发放的现成试卷、往年真题或习题集（文字或试卷照片）。请你**严格保留原题干和原选项不要随意篡改**，提取每一道题目并补全标准答案、逐项干扰项错因诊断与老师级原理解析，严格输出纯 JSON 数组：
 
@@ -220,16 +227,27 @@ const PAST_EXAM_SYSTEM_PROMPT = `你是一位大学专业课阅卷老师。用�
   }
 ]`;
 
-const FLASHCARD_ONLY_PROMPT = `你是一位大学记忆规划老师。请从下面这份整理好的复习资料中，提炼 5~8 张最适合“像背单词一样每日碎片背诵”的核心【知识卡】，严格输出纯 JSON 数组：
+const FLASHCARD_EXHAUSTIVE_PROMPT = `你是一位极其细致的大学知识架构与记忆规划师。请把下面这段课程复习资料里的**全部必背知识点，100% 全量原子化拆解为独立的【知识卡】**，严格输出纯 JSON 数组（不要输出任何额外解释文字）：
 [
   {
-    "chapter": "所属章节",
-    "front": "简明提问或概念/公式名（正面）",
-    "back": "精炼必背答案（背面）",
-    "keywords": ["关键词1", "关键词2"],
-    "tip": "记忆口诀或易混辨析"
+    "chapter": "所属章节/小节名",
+    "front": "清晰的考点提问或挖空引导（例如：「数字摄影测量中常见的 4 种影像匹配方法是什么？」或「【填空默背】共线条件方程描述了 ___、___ 与 ___ 三点共线的几何关系？」）",
+    "back": "完整、准确的必背内容。凡是有 1/2/3/4 并列条目、步骤、特点、优缺点的，务必用换行逐条编号排整齐，如：1. 第一点...\\n2. 第二点...\\n3. 第三点...",
+    "keywords": ["关键词1", "关键词2", "关键词3"],
+    "tip": "一句话记忆口诀、顺口溜或易混辨析（可为空字符串）"
   }
-]`;
+]
+
+【铁律——必须严格遵守】：
+1. **知识卡不是考题，是把整份 PDF 拆成一个个独立记忆块**：必须做到“背完这些卡片 = 背完这段资料里的全部考点”，**绝不要只挑 5~8 个敷衍了事，也不要人为限制张数**！这段资料里有 8 个知识点就拆 8 张，有 16 个知识点就拆 16 张，宁全勿漏！
+2. **以下 6 类内容必须逐条拆卡，一个都不许跳过**：
+   - 每个核心概念与专业定义；
+   - 每个「1. 2. 3. 4. / 一二三四 / 四大方法 / 三大原则 / 五个步骤」分点列举内容（整组做成 1 张分点卡，若其中某条子概念本身还有独立定义再单独拆卡）；
+   - 每个必背公式（正面问公式表达式及各符号含义，背面用 LaTeX 行内 \\(...\\) 写清公式与参数定义）；
+   - 每个 A 与 B 的对比区别、优缺点对比；
+   - 每个关键工作流程 / 算法原理 / 适用条件；
+   - 每个明确标注的“重点 / 必考 / 注意 / 易错点”。
+3. 每张卡只聚焦 1 个清晰的记忆块（便于之后打乱顺序碎片背诵），不要把半页毫不相干的内容硬塞进同一张卡。`;
 
 const UNIVERSITY_EXPANDED_PROMPT = `你是一位熟悉中国 985/211 与行业特色名校（如中国石油大学、中国地质大学、武汉大学、中国矿业大学、同济大学、清华大学、吉林大学、电子科技大学等对应学科名校）期末真题与考研专业课真题的命题教授。
 
@@ -255,8 +273,8 @@ const UNIVERSITY_EXPANDED_PROMPT = `你是一位熟悉中国 985/211 与行业�
 2. 严禁虚构冷门偏题，全部围绕该课程公认的经典核心考点与名校常考综合题；
 3. 数学公式请规范使用 LaTeX 行内 \\(...\\) 格式以便原生清晰渲染。`;
 
-/** 将长文档按段落/标题智能分块 */
-export function splitMaterialIntoChunks(rawText, maxChars = 2400, maxChunks = 12) {
+/** 将长文档按段落/标题智能分块（放宽上限至 36 块，完整覆盖整学期长复习资料不截尾） */
+export function splitMaterialIntoChunks(rawText, maxChars = 2000, maxChunks = 36) {
   const lines = (rawText || '').replace(/\r\n/g, '\n').split('\n');
   const chunks = [];
   let buf = '';
@@ -609,7 +627,7 @@ export async function runSmartImportPipeline({
 
   // ==================== 模式 B：老师现成题库 / 试卷（直接保留原题 + 补全老师解析） ====================
   if (importMode === 'past_exam') {
-    const textChunks = hasText ? splitMaterialIntoChunks(rawText, 2400, 12) : [];
+    const textChunks = hasText ? splitMaterialIntoChunks(rawText, 2400, 30) : [];
     const totalSteps = textChunks.length + imageBatches.length;
     let step = 0;
 
@@ -649,9 +667,9 @@ export async function runSmartImportPipeline({
     return { notes, flashcards, cards };
   }
 
-  // ==================== 模式 A：原始课件 PPT / 教材 / 手写笔记（先总结复习资料 + 知识卡，再出题） ====================
+  // ==================== 模式 A：原始课件 PPT / 教材 / 手写笔记（先全量总结 + 全量拆知识卡，再多角度出专项强化题） ====================
   if (importMode === 'courseware') {
-    const textChunks = hasText ? splitMaterialIntoChunks(rawText, 2600, 10) : [];
+    const textChunks = hasText ? splitMaterialIntoChunks(rawText, 2200, 28) : [];
     const summaryParts = [];
     const stage1Total = textChunks.length + imageBatches.length;
     let s1 = 0;
@@ -710,14 +728,14 @@ export async function runSmartImportPipeline({
       });
     }
 
-    // 第 2 步：基于提炼干净的复习总纲精编高质量考题
+    // 第 2 步：围绕全部必背重点多角度一鱼多吃精编四大专项强化题
     const quizSource = fullSummary || rawText;
-    const quizChunks = splitMaterialIntoChunks(quizSource, 2200, 10);
+    const quizChunks = splitMaterialIntoChunks(quizSource, 2000, 28);
     for (let q = 0; q < quizChunks.length; q++) {
-      report(`【第2步 · 精编题库】正在基于总结好的重点出题第 ${q + 1}/${quizChunks.length} 段（已出 ${cards.length} 题、${flashcards.length} 张知识卡）...`);
+      report(`【第2步 · 多角度专项出题】正在基于重点出题第 ${q + 1}/${quizChunks.length} 段（已出 ${cards.length} 题、${flashcards.length} 张知识卡）...`);
       const out = await callModelOnce({
         systemPrompt: QUIZ_SYSTEM_PROMPT,
-        userText: `课程名称：《${courseName}》\n以下是已整理好的第 ${q + 1}/${quizChunks.length} 段核心复习总结，请按规范精编高质量考题（仅返回 JSON 数组）：\n\n${quizChunks[q]}`,
+        userText: `课程名称：《${courseName}》\n以下是已整理好的第 ${q + 1}/${quizChunks.length} 段核心复习总结，请围绕其中所有必背考点，采用“一鱼多吃”方式多角度编纂四大专项强化记忆题（同一重点可同时出多选/填空/判断/论述，仅返回 JSON 数组）：\n\n${quizChunks[q]}`,
         aiConfig
       });
       const arr = extractJsonArray(out);
@@ -728,11 +746,11 @@ export async function runSmartImportPipeline({
     }
 
     const expCnt = await appendExpandedStep(fullSummary || rawText);
-    report(`全部完成！已生成 1 份复习资料、${flashcards.length} 张知识卡、${cards.length - expCnt} 道资料题${expCnt > 0 ? ` + ${expCnt} 道名校拓展题` : ''}。`);
+    report(`全部完成！已生成 1 份复习资料、${flashcards.length} 张全量知识卡、${cards.length - expCnt} 道多角度强化题${expCnt > 0 ? ` + ${expCnt} 道名校拓展题` : ''}。`);
     return { notes, flashcards, cards };
   }
 
-  // ==================== 模式 C：已整理好的复习资料（推荐：保存为电子讲义 + 提知识卡 + 出题 + 名校拓展） ====================
+  // ==================== 模式 C：已整理好的复习资料（推荐：保存讲义 → 逐段全量拆知识卡 → 围绕考点多角度出专项题） ====================
   if (hasText) {
     notes.push({
       id: 'note_' + Date.now().toString(36),
@@ -743,12 +761,43 @@ export async function runSmartImportPipeline({
     });
   }
 
-  const chunks = hasText ? splitMaterialIntoChunks(rawText, 2200, 12) : [];
+  const chunks = hasText ? splitMaterialIntoChunks(rawText, 2000, 36) : [];
+
+  // 第 1 步：逐段 100% 全覆盖原子化拆解所有知识卡（不限张数、绝不漏章！）
+  const chunkFlashcardsMap = [];
   for (let i = 0; i < chunks.length; i++) {
-    report(`正在根据复习资料第 ${i + 1}/${chunks.length} 段生成考题（已生成 ${cards.length} 题）...`);
+    report(`【第1步 · 全量拆知识卡】正在原子化拆解第 ${i + 1}/${chunks.length} 段全部必背考点（已拆 ${flashcards.length} 张）...`);
+    const segCards = [];
+    try {
+      const fcOut = await callModelOnce({
+        systemPrompt: FLASHCARD_EXHAUSTIVE_PROMPT,
+        userText: `课程：《${courseName}》\n以下是整份复习资料的第 ${i + 1}/${chunks.length} 段，请将该段中【所有】必背定义、1/2/3/4 分点列举、公式、步骤与对比全部拆成独立知识卡，绝不遗漏任何考点（仅返回 JSON 数组）：\n\n${chunks[i]}`,
+        aiConfig
+      });
+      const fcArr = extractJsonArray(fcOut);
+      fcArr.forEach((f, k) => {
+        const clean = sanitizeFlashcard(f, flashcards.length + k);
+        if (clean) {
+          flashcards.push(clean);
+          segCards.push(clean);
+        }
+      });
+    } catch {
+      // 单段解析异常不阻断后续段落
+    }
+    chunkFlashcardsMap.push(segCards);
+  }
+
+  // 第 2 步：围绕每一段的原文与知识卡清单，多角度一鱼多吃生成四大专项强化记忆题
+  for (let i = 0; i < chunks.length; i++) {
+    report(`【第2步 · 多角度专项强化】正在为第 ${i + 1}/${chunks.length} 段考点多维度出题（已拆 ${flashcards.length} 张知识卡 · 已出 ${cards.length} 题）...`);
+    const segFcs = chunkFlashcardsMap[i] || [];
+    const fcHint = segFcs.length > 0
+      ? `\n\n【本段已拆出的必背知识卡清单（请重点围绕这些考点一鱼多吃多角度出题强化记忆）】：\n${segFcs.map((f, idx) => `${idx + 1}. ${f.front}`).join('\n')}`
+      : '';
     const out = await callModelOnce({
       systemPrompt: QUIZ_SYSTEM_PROMPT,
-      userText: `课程名称：《${courseName}》\n以下是第 ${i + 1}/${chunks.length} 段重点复习资料，请按规范精编高质量考题（仅返回 JSON 数组）：\n\n${chunks[i]}`,
+      userText: `课程名称：《${courseName}》\n以下是第 ${i + 1}/${chunks.length} 段重点复习资料，请按“多维度反复强化记忆”原则编纂单选/多选/填空/判断/论述专项题（同一核心考点可同时出现在多个专项中，仅返回 JSON 数组）：\n\n${chunks[i]}${fcHint}`,
       aiConfig
     });
     const arr = extractJsonArray(out);
@@ -758,29 +807,26 @@ export async function runSmartImportPipeline({
     });
   }
 
-  if (chunks.length > 0) {
-    report(`正在提炼核心背诵知识卡（已生成 ${cards.length} 道考题）...`);
+  for (let b = 0; b < imageBatches.length; b++) {
+    report(`正在识别附加图片第 ${b + 1}/${imageBatches.length} 批原图并拆解知识卡与考题...`);
     try {
       const fcOut = await callModelOnce({
-        systemPrompt: FLASHCARD_ONLY_PROMPT,
-        userText: `课程：《${courseName}》\n资料内容：\n\n${chunks.slice(0, 2).join('\n\n')}`,
+        systemPrompt: FLASHCARD_EXHAUSTIVE_PROMPT,
+        userText: `课程名称：《${courseName}》\n请识别照片中的复习资料，把所有必背概念、公式与分点全部拆解为独立知识卡（仅返回 JSON 数组）。`,
+        images: imageBatches[b],
         aiConfig
       });
       const fcArr = extractJsonArray(fcOut);
       fcArr.forEach((f, k) => {
-        const clean = sanitizeFlashcard(f, k);
+        const clean = sanitizeFlashcard(f, flashcards.length + k);
         if (clean) flashcards.push(clean);
       });
     } catch {
-      // 知识卡提炼失败不影响题库入库
+      // ignore image flashcard fallback
     }
-  }
-
-  for (let b = 0; b < imageBatches.length; b++) {
-    report(`正在识别附加图片第 ${b + 1}/${imageBatches.length} 批原图并生成考题...`);
     const out = await callModelOnce({
       systemPrompt: QUIZ_SYSTEM_PROMPT,
-      userText: `课程名称：《${courseName}》\n请识别照片中的复习资料并按规范精编高质量考题（仅返回 JSON 数组）。`,
+      userText: `课程名称：《${courseName}》\n请识别照片中的复习资料并按“多角度强化记忆”原则编纂高质量专项题（仅返回 JSON 数组）。`,
       images: imageBatches[b],
       aiConfig
     });
@@ -792,8 +838,71 @@ export async function runSmartImportPipeline({
   }
 
   const expCnt = await appendExpandedStep(rawText);
-  report(`精编完成！已保存复习资料、${flashcards.length} 张知识卡、${cards.length - expCnt} 道资料题${expCnt > 0 ? ` + ${expCnt} 道名校拓展题` : ''}。`);
+  report(`全量精编完成！已保存复习资料、${flashcards.length} 张全覆盖知识卡、${cards.length - expCnt} 道多角度强化题${expCnt > 0 ? ` + ${expCnt} 道名校拓展题` : ''}。`);
   return { notes, flashcards, cards };
+}
+
+/**
+ * 老课程一键全量补全引擎：直接基于本课程已保存的完整「复习资料」逐段全量重拆知识卡（可选同步补充多角度四大专项题）
+ */
+export async function rebuildFlashcardsFromExistingNotes({
+  courseName = '专业课',
+  notesText = '',
+  alsoGenerateDrills = false,
+  aiConfig,
+  onProgress
+}) {
+  const cleanText = (notesText || '').trim();
+  if (!cleanText) {
+    throw new Error('本课程还没有保存完整的复习资料，请先导入复习资料后再全量拆卡');
+  }
+  const chunks = splitMaterialIntoChunks(cleanText, 2000, 36);
+  const flashcards = [];
+  const cards = [];
+  const report = msg => { if (onProgress) onProgress(msg); };
+  const chunkFlashcardsMap = [];
+
+  for (let i = 0; i < chunks.length; i++) {
+    report(`【全量拆知识卡】正在逐段拆解第 ${i + 1}/${chunks.length} 段全部必背考点（已拆 ${flashcards.length} 张）...`);
+    const segCards = [];
+    const fcOut = await callModelOnce({
+      systemPrompt: FLASHCARD_EXHAUSTIVE_PROMPT,
+      userText: `课程：《${courseName}》\n以下是本课程完整复习资料的第 ${i + 1}/${chunks.length} 段，请把其中【所有】必背定义、概念、1/2/3/4 分点列举、公式、流程与对比全部拆成独立知识卡，绝不遗漏、不限张数（仅返回 JSON 数组）：\n\n${chunks[i]}`,
+      aiConfig
+    });
+    const fcArr = extractJsonArray(fcOut);
+    fcArr.forEach((f, k) => {
+      const clean = sanitizeFlashcard(f, flashcards.length + k);
+      if (clean) {
+        flashcards.push(clean);
+        segCards.push(clean);
+      }
+    });
+    chunkFlashcardsMap.push(segCards);
+  }
+
+  if (alsoGenerateDrills) {
+    for (let i = 0; i < chunks.length; i++) {
+      report(`【多角度强化题】正在围绕第 ${i + 1}/${chunks.length} 段知识卡生成一鱼多吃专项题（已生成 ${cards.length} 题）...`);
+      const segFcs = chunkFlashcardsMap[i] || [];
+      const fcHint = segFcs.length > 0
+        ? `\n\n【本段必背知识卡清单】：\n${segFcs.map((f, idx) => `${idx + 1}. ${f.front}`).join('\n')}`
+        : '';
+      const out = await callModelOnce({
+        systemPrompt: QUIZ_SYSTEM_PROMPT,
+        userText: `课程名称：《${courseName}》\n请围绕第 ${i + 1}/${chunks.length} 段资料与必背考点，采用“一鱼多吃”多角度出齐单选/多选/填空/判断/论述强化题（仅返回 JSON 数组）：\n\n${chunks[i]}${fcHint}`,
+        aiConfig
+      });
+      const arr = extractJsonArray(out);
+      arr.forEach((r, k) => {
+        const c = sanitizeAiCard(r, cards.length + k);
+        if (c) cards.push(c);
+      });
+    }
+  }
+
+  report(`补全完成！共全量拆出 ${flashcards.length} 张覆盖全书的知识卡${alsoGenerateDrills ? ` + ${cards.length} 道多角度专项强化题` : ''}。`);
+  return { flashcards, cards };
 }
 
 /** 兼容旧版直接出题调用 */

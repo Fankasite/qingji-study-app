@@ -10,6 +10,8 @@ import { ICONS, buildProgressRingSvg } from './icons.js';
 import { hapticTap, bindHorizontalSwipe } from './native_ux.js';
 import { openAiTutorModal } from './ai_tutor.js';
 import { hydrateMediaContainers } from './media_store.js';
+import { rebuildFlashcardsFromExistingNotes, AI_PROVIDERS } from './ai_generator.js';
+import { AI_EXPORT_PROMPT } from './parser.js';
 
 function escapeHtml(str) {
   return String(str || '')
@@ -63,14 +65,48 @@ function formatInlineMd(text) {
   return escapeHtml(text).replace(/\*\*([^*]+)\*\*/g, '<span class="kw-mark">$1</span>');
 }
 
-function highlightKeywords(text, keywords = []) {
-  let html = escapeHtml(text).replace(/\n/g, '<br/>');
-  for (const kw of keywords || []) {
-    if (!kw || kw.length < 2) continue;
-    const safeKw = escapeHtml(kw);
-    html = html.replace(safeKw, `<span class="kw-mark">${safeKw}</span>`);
-  }
+function formatFrontText(text) {
+  let html = escapeHtml(text || '').replace(/\n/g, '<br/>');
+  html = html.replace(/【\s*_{2,}\s*】|(?<![A-Za-z0-9])_{3,}(?![A-Za-z0-9])/g, '<span class="fc-blank-pill">_____</span>');
   return html;
+}
+
+function highlightKeywords(text, keywords = []) {
+  const applyInline = str => {
+    let h = escapeHtml(str);
+    h = h.replace(/\*\*([^*]+)\*\*/g, '<span class="kw-mark">$1</span>');
+    for (const kw of keywords || []) {
+      if (!kw || kw.length < 2) continue;
+      const safeKw = escapeHtml(kw);
+      if (!h.includes(`<span class="kw-mark">${safeKw}</span>`)) {
+        h = h.replace(safeKw, `<span class="kw-mark">${safeKw}</span>`);
+      }
+    }
+    return h;
+  };
+
+  const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  const hasMultiLines = lines.filter(l => l.trim()).length > 1;
+  if (!hasMultiLines) {
+    return applyInline(text || '');
+  }
+
+  return lines
+    .map(raw => {
+      const line = raw.trim();
+      if (!line) return '';
+      const numM = line.match(/^(\d+[.、)）]|[（(]\d+[)）]|[①②③④⑤⑥⑦⑧⑨⑩])\s*(.+)/);
+      if (numM) {
+        return `<div class="fc-point-row"><span class="fc-point-num">${escapeHtml(numM[1])}</span><span class="fc-point-body">${applyInline(numM[2])}</span></div>`;
+      }
+      const bulM = line.match(/^[-*•·]\s+(.+)/);
+      if (bulM) {
+        return `<div class="fc-point-row"><span class="fc-point-num">•</span><span class="fc-point-body">${applyInline(bulM[1])}</span></div>`;
+      }
+      return `<div class="fc-point-line">${applyInline(line)}</div>`;
+    })
+    .filter(Boolean)
+    .join('');
 }
 
 /** ==================== 1. 独立课程「复习资料」列表与阅读器 ==================== */
@@ -319,15 +355,19 @@ export function openFlashcardSession(app, deckId, resolveDiagramKey) {
 export function openFlashcardGroupsHub(app, deckId, resolveDiagramKey) {
   const deck = app.store.data.decks.find(d => d.id === deckId);
   if (!deck) return;
-  const allFcs = Array.isArray(deck.flashcards) ? deck.flashcards : [];
-  if (allFcs.length === 0) {
-    app.showToast('本课程暂无知识卡，可在「+ 导入题库」导入资料自动生成');
+  const allFcs = app.store.getOrderedFlashcards(deck);
+  const deckNotes = Array.isArray(deck.notes) ? deck.notes : [];
+  const totalNoteChars = deckNotes.reduce((s, n) => s + (n.content || '').length, 0);
+
+  if (allFcs.length === 0 && totalNoteChars === 0) {
+    app.showToast('本课程暂无知识卡，可在「+ 导入题库」导入复习资料自动全量拆卡');
     return;
   }
 
   const groupSize = Math.max(5, Number(deck.fcGroupSize || app.store.data.settings.dailyCardGoal || 15));
-  const totalGroups = Math.ceil(allFcs.length / groupSize);
+  const totalGroups = allFcs.length > 0 ? Math.ceil(allFcs.length / groupSize) : 0;
   const savedGroups = deck.fcGroups || {};
+  const isShuffled = Boolean(deck.fcShuffled);
 
   // 计算每组状态，并找出推荐的“下一组 / 进行中组”
   const groups = [];
@@ -348,7 +388,12 @@ export function openFlashcardGroupsHub(app, deckId, resolveDiagramKey) {
     if (status === 'done') completedGroupsCount++;
     if (recommendedIdx === -1 && status !== 'done') recommendedIdx = g;
 
-    const firstChapter = slice[0]?.chapter || '核心考点';
+    const chapSet = [...new Set(slice.map(f => f.chapter || '核心考点'))];
+    const firstChapter = isShuffled
+      ? `全书打乱 · 含 ${chapSet.length} 个章节考点`
+      : chapSet.length > 1
+        ? `${chapSet[0]} 等 ${chapSet.length} 节`
+        : chapSet[0] || '核心考点';
     groups.push({
       gIdx: g,
       startNum: start + 1,
@@ -360,9 +405,9 @@ export function openFlashcardGroupsHub(app, deckId, resolveDiagramKey) {
       saved
     });
   }
-  if (recommendedIdx === -1) recommendedIdx = 0;
+  if (recommendedIdx === -1 && groups.length > 0) recommendedIdx = 0;
 
-  const recGroup = groups[recommendedIdx];
+  const recGroup = groups[recommendedIdx] || null;
 
   app.dom.sheetOverlay.innerHTML = `
     <div class="sheet-header">
@@ -372,10 +417,10 @@ export function openFlashcardGroupsHub(app, deckId, resolveDiagramKey) {
     </div>
 
     <div class="sheet-body sheet-anim">
-      <!-- 自定义每组背诵张数 + 一键继续下一组 -->
+      <!-- 自定义每组背诵张数 + 顺序/打乱切换 + 一键继续下一组 -->
       <div class="card" style="display:flex;flex-direction:column;gap:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <strong style="font-size:14px;">自定义每组背诵张数</strong>
+          <strong style="font-size:14px;">每组背诵设置</strong>
           <span style="font-size:12px;color:var(--text-sub);">共 ${allFcs.length} 张 · 分为 ${totalGroups} 组</span>
         </div>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
@@ -384,47 +429,82 @@ export function openFlashcardGroupsHub(app, deckId, resolveDiagramKey) {
             .join('')}
           <input class="text-input" id="fcg-custom-size" type="number" min="5" max="100" value="${groupSize}" style="width:74px;padding:6px 8px;text-align:center;" title="自定义每组张数" />
         </div>
-        <button class="btn btn-primary btn-block" id="fcg-continue-next">
-          ${
-            recGroup.status === 'in_progress'
-              ? `继续背第 ${recGroup.gIdx + 1} 组（上次到 ${recGroup.ratedCnt}/${recGroup.count} 张）`
-              : completedGroupsCount === totalGroups
-                ? `全部 ${totalGroups} 组已背完 · 复习第 1 组`
-                : `开始背第 ${recGroup.gIdx + 1} 组（第 ${recGroup.startNum}~${recGroup.endNum} 张）`
-          }
-        </button>
+
+        <!-- 顺序按章背 / 彻底打乱全书背诵 -->
+        <div class="fc-order-bar">
+          <button class="btn ${!isShuffled ? 'btn-primary' : 'btn-outline'} btn-sm" id="fcg-order-seq" style="flex:1;">按章节顺序</button>
+          <button class="btn ${isShuffled ? 'btn-primary' : 'btn-outline'} btn-sm" id="fcg-order-shuffle" style="flex:1;">打乱全书背诵</button>
+          ${isShuffled ? `<button class="btn btn-soft btn-sm" id="fcg-reshuffle" title="重新随机打乱全部卡片顺序">重洗</button>` : ''}
+        </div>
+
+        ${
+          recGroup
+            ? `<button class="btn btn-primary btn-block" id="fcg-continue-next">
+                ${
+                  recGroup.status === 'in_progress'
+                    ? `继续背第 ${recGroup.gIdx + 1} 组（上次到 ${recGroup.ratedCnt}/${recGroup.count} 张）`
+                    : completedGroupsCount === totalGroups
+                      ? `全部 ${totalGroups} 组已背完 · 复习第 1 组`
+                      : `开始背第 ${recGroup.gIdx + 1} 组（第 ${recGroup.startNum}~${recGroup.endNum} 张）`
+                }
+              </button>`
+            : `<div style="font-size:12.5px;color:var(--text-sub);text-align:center;padding:4px 0;">本课还没有知识卡，点击下方按钮一键从复习资料全量拆卡！</div>`
+        }
       </div>
 
-      <div class="section-label">
-        <span>全部分组（已背完的组可随时进入复习或重背）</span>
-      </div>
-
-      <div class="fc-group-list">
-        ${groups
-          .map(g => {
-            const badgeHtml =
-              g.status === 'done'
-                ? `<span class="type-badge" style="background:var(--green-soft);color:var(--green);">已背完 ✓</span>`
-                : g.status === 'in_progress'
-                  ? `<span class="resume-pill">进行中 ${g.ratedCnt}/${g.count}</span>`
-                  : `<span class="type-badge">未开始</span>`;
-            const pct = Math.round((g.ratedCnt / g.count) * 100);
-            return `
-              <div class="fc-group-card status-${g.status}" data-open-group="${g.gIdx}">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                  <strong style="font-size:14.5px;color:var(--text);">第 ${g.gIdx + 1} 组 <span style="font-weight:500;font-size:12px;color:var(--text-sub);">（第 ${g.startNum}~${g.endNum} 张）</span></strong>
-                  ${badgeHtml}
-                </div>
-                <div style="font-size:12px;color:var(--text-sub);display:flex;justify-content:space-between;align-items:center;">
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(g.firstChapter)}</span>
-                  <span style="color:var(--primary);font-weight:700;flex-shrink:0;">${g.status === 'done' ? '复习 / 重背 ›' : g.status === 'in_progress' ? '继续背 ›' : '开背 ›'}</span>
-                </div>
-                <div class="progress-track" style="height:4px;"><div class="progress-fill" style="width:${pct}%;background:${g.status === 'done' ? 'var(--green)' : 'var(--primary)'};"></div></div>
+      ${
+        totalNoteChars > 0
+          ? `
+            <div class="fc-rebuild-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <strong style="font-size:13.5px;color:var(--text);">觉得知识卡不全？一键全书全量重拆</strong>
+                <span class="type-badge" style="background:var(--primary-soft);color:var(--primary);">已有 ${totalNoteChars} 字资料</span>
               </div>
-            `;
-          })
-          .join('')}
-      </div>
+              <div style="font-size:12px;color:var(--text-sub);line-height:1.55;">
+                直接基于本课程已保存的完整复习资料，逐段把<strong>全部概念、1/2/3/4 分点列举、公式与对比</strong> 100% 拆成独立知识卡（绝不限张数、绝不漏章，且保留你原有的题库与错题）。
+              </div>
+              <button class="btn btn-soft btn-sm btn-block" id="fcg-rebuild-btn">从本课复习资料全量重拆知识卡</button>
+            </div>
+          `
+          : ''
+      }
+
+      ${
+        groups.length > 0
+          ? `
+            <div class="section-label">
+              <span>全部分组（${isShuffled ? '已全局打乱 · 打破顺序死记' : '按章节排布'} · 已背完随时复习）</span>
+            </div>
+
+            <div class="fc-group-list">
+              ${groups
+                .map(g => {
+                  const badgeHtml =
+                    g.status === 'done'
+                      ? `<span class="type-badge" style="background:var(--green-soft);color:var(--green);">已背完 ✓</span>`
+                      : g.status === 'in_progress'
+                        ? `<span class="resume-pill">进行中 ${g.ratedCnt}/${g.count}</span>`
+                        : `<span class="type-badge">未开始</span>`;
+                  const pct = Math.round((g.ratedCnt / g.count) * 100);
+                  return `
+                    <div class="fc-group-card status-${g.status}" data-open-group="${g.gIdx}">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                        <strong style="font-size:14.5px;color:var(--text);">第 ${g.gIdx + 1} 组 <span style="font-weight:500;font-size:12px;color:var(--text-sub);">（第 ${g.startNum}~${g.endNum} 张）</span></strong>
+                        ${badgeHtml}
+                      </div>
+                      <div style="font-size:12px;color:var(--text-sub);display:flex;justify-content:space-between;align-items:center;">
+                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(g.firstChapter)}</span>
+                        <span style="color:var(--primary);font-weight:700;flex-shrink:0;">${g.status === 'done' ? '复习 / 重背 ›' : g.status === 'in_progress' ? '继续背 ›' : '开背 ›'}</span>
+                      </div>
+                      <div class="progress-track" style="height:4px;"><div class="progress-fill" style="width:${pct}%;background:${g.status === 'done' ? 'var(--green)' : 'var(--primary)'};"></div></div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          `
+          : ''
+      }
     </div>
   `;
   app.dom.sheetOverlay.classList.remove('hidden');
@@ -444,11 +524,43 @@ export function openFlashcardGroupsHub(app, deckId, resolveDiagramKey) {
   });
   document.getElementById('fcg-custom-size').onchange = e => applyNewSize(Number(e.target.value));
 
-  document.getElementById('fcg-continue-next').onclick = () => {
-    launchFlashcardGroup(app, deck.id, recGroup.gIdx, resolveDiagramKey, {
-      mode: recGroup.status === 'done' ? 'review' : 'study'
-    });
+  document.getElementById('fcg-order-seq').onclick = () => {
+    if (!isShuffled) return;
+    hapticTap('light');
+    app.store.setDeckFcShuffle(deck.id, false);
+    app.showToast('已切换为「按章节顺序」排布');
+    openFlashcardGroupsHub(app, deck.id, resolveDiagramKey);
   };
+  document.getElementById('fcg-order-shuffle').onclick = () => {
+    if (isShuffled) return;
+    hapticTap('light');
+    app.store.setDeckFcShuffle(deck.id, true, true);
+    app.showToast(`已将全部 ${allFcs.length} 张知识卡打乱重新分组`);
+    openFlashcardGroupsHub(app, deck.id, resolveDiagramKey);
+  };
+  const reshuffleBtn = document.getElementById('fcg-reshuffle');
+  if (reshuffleBtn) {
+    reshuffleBtn.onclick = () => {
+      hapticTap('light');
+      app.store.setDeckFcShuffle(deck.id, true, true);
+      app.showToast('已重新随机洗牌全部知识卡');
+      openFlashcardGroupsHub(app, deck.id, resolveDiagramKey);
+    };
+  }
+
+  const rebuildBtn = document.getElementById('fcg-rebuild-btn');
+  if (rebuildBtn) {
+    rebuildBtn.onclick = () => openRebuildFlashcardsModal(app, deck, resolveDiagramKey);
+  }
+
+  const continueBtn = document.getElementById('fcg-continue-next');
+  if (continueBtn && recGroup) {
+    continueBtn.onclick = () => {
+      launchFlashcardGroup(app, deck.id, recGroup.gIdx, resolveDiagramKey, {
+        mode: recGroup.status === 'done' ? 'review' : 'study'
+      });
+    };
+  }
 
   app.dom.sheetOverlay.querySelectorAll('[data-open-group]').forEach(el => {
     el.onclick = () => {
@@ -465,6 +577,150 @@ export function openFlashcardGroupsHub(app, deckId, resolveDiagramKey) {
       }
     };
   });
+}
+
+/** 弹窗：从本课已有「复习资料」一键全量重拆知识卡（可选同步补充多角度专项强化题） */
+function openRebuildFlashcardsModal(app, deck, resolveDiagramKey) {
+  const deckNotes = Array.isArray(deck.notes) ? deck.notes : [];
+  const fullNotesText = deckNotes.map(n => `## ${n.title || '复习资料'}\n\n${n.content || ''}`).join('\n\n---\n\n').trim();
+  const aiCfg = app.store.data.settings?.ai || {};
+  const hasKey = Boolean(aiCfg.apiKey && aiCfg.apiKey.trim());
+  const prov = AI_PROVIDERS[aiCfg.provider || 'deepseek'] || AI_PROVIDERS.deepseek;
+  const estChunks = Math.min(36, Math.max(1, Math.ceil(fullNotesText.length / 2000)));
+  const estCnyOnlyFc = ((fullNotesText.length * 1.45 + estChunks * 550) / 10000) * (prov.pricePer10kInCny || 0)
+    + ((estChunks * 1800) / 10000) * (prov.pricePer10kOutCny || 0);
+  const fmtFee = v => (prov.isFree || v <= 0 ? '预计 ¥0（免费额度）' : v < 0.01 ? '约 ¥0.005~0.01' : `约 ¥${v.toFixed(3)}`);
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'guide-backdrop';
+  backdrop.innerHTML = `
+    <div class="guide-modal" style="max-height:86vh;overflow-y:auto;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong style="font-size:16px;">全量重拆本课知识卡</strong>
+        <button class="icon-btn" id="rb-close">关闭</button>
+      </div>
+
+      <div class="guide-method-card highlight" style="margin:0;">
+        <span class="guide-tag green">不丢原题库 · 不丢错题本</span>
+        <div class="guide-steps">
+          已检测到本课保存的 <strong>${deckNotes.length} 份完整复习资料（共 ${fullNotesText.length} 字，约分 ${estChunks} 段）</strong>。<br/>
+          将逐段 100% 原子化拆解全部定义、<strong>1/2/3/4 分点列举</strong>、公式与对比，彻底告别“只出几张卡”的漏章问题！
+        </div>
+      </div>
+
+      ${
+        hasKey
+          ? `
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <label class="card" style="padding:11px 12px;display:flex;align-items:flex-start;gap:10px;cursor:pointer;border:1.5px solid var(--primary);" id="rb-opt-1">
+                <input type="radio" name="rb-mode" value="fc_only" checked style="margin-top:3px;" />
+                <div style="font-size:12.5px;line-height:1.5;">
+                  <strong style="color:var(--text);">仅全量重拆知识卡（推荐）</strong><br/>
+                  <span style="color:var(--text-sub);">替换当前 ${deck.flashcards?.length || 0} 张旧卡为覆盖全书的完整知识卡，保留原有题库与错题 · ${fmtFee(estCnyOnlyFc)}</span>
+                </div>
+              </label>
+              <label class="card" style="padding:11px 12px;display:flex;align-items:flex-start;gap:10px;cursor:pointer;" id="rb-opt-2">
+                <input type="radio" name="rb-mode" value="fc_and_drills" style="margin-top:3px;" />
+                <div style="font-size:12.5px;line-height:1.5;">
+                  <strong style="color:var(--text);">全量重拆知识卡 + 补充多角度强化题</strong><br/>
+                  <span style="color:var(--text-sub);">拆完知识卡后，再围绕考点「一鱼多吃」生成一批多选/填空/判断/论述追加进四大专项 · ${fmtFee(estCnyOnlyFc * 2)}</span>
+                </div>
+              </label>
+            </div>
+            <div style="font-size:11.5px;color:var(--text-sub);line-height:1.5;">
+              当前模型：<strong>${escapeHtml(aiCfg.model || prov.model)}</strong>（费用按官方 API 按量计费估算，实际以平台账单为准）
+            </div>
+            <div id="rb-status" class="hidden" style="font-size:12.5px;color:var(--primary);background:var(--primary-soft);padding:10px 12px;border-radius:10px;line-height:1.5;"></div>
+            <button class="btn btn-primary btn-block" id="rb-start">开始逐段全量拆解</button>
+          `
+          : `
+            <div class="guide-method-card" style="margin:0;">
+              <span class="guide-tag">未填写 API Key · 同样支持零费用补全</span>
+              <div class="guide-steps">
+                1. 你可去「我的」填写 <strong>DeepSeek</strong> 或免费 <strong>智谱 GLM-4.7</strong> API Key 实现一键自动全量重拆；<br/>
+                2. 或点下方按钮一键复制新版【全量拆卡提示词】，连同你的复习资料发给免费 <strong>豆包 App</strong>，再导入生成的 Word/MD 即可！
+              </div>
+            </div>
+            <button class="btn btn-primary btn-block" id="rb-copy-prompt">复制新版全量拆卡提示词（给豆包用）</button>
+            <button class="btn btn-outline btn-block" id="rb-go-settings">去「我的」配置 API Key</button>
+          `
+      }
+    </div>
+  `;
+  app.dom.appShell.appendChild(backdrop);
+
+  let running = false;
+  const close = () => {
+    if (running) {
+      app.showToast('正在逐段全量拆解中，请稍候片刻...');
+      return;
+    }
+    backdrop.remove();
+  };
+  backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
+  backdrop.querySelector('#rb-close').onclick = close;
+
+  if (!hasKey) {
+    backdrop.querySelector('#rb-copy-prompt').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(AI_EXPORT_PROMPT);
+        app.showToast('已复制新版全量拆卡提示词，发给豆包即可！');
+      } catch {
+        app.showToast('复制失败，请前往「导入题库 -> 方案一」复制');
+      }
+    };
+    backdrop.querySelector('#rb-go-settings').onclick = () => {
+      close();
+      app.closeSheet();
+      app.switchTab('settings');
+    };
+    return;
+  }
+
+  const opt1 = backdrop.querySelector('#rb-opt-1');
+  const opt2 = backdrop.querySelector('#rb-opt-2');
+  const syncRadioStyle = () => {
+    const isBoth = backdrop.querySelector('input[name="rb-mode"]:checked')?.value === 'fc_and_drills';
+    opt1.style.borderColor = isBoth ? 'var(--border)' : 'var(--primary)';
+    opt2.style.borderColor = isBoth ? 'var(--primary)' : 'var(--border)';
+  };
+  backdrop.querySelectorAll('input[name="rb-mode"]').forEach(r => { r.onchange = syncRadioStyle; });
+
+  const startBtn = backdrop.querySelector('#rb-start');
+  const statusBox = backdrop.querySelector('#rb-status');
+  startBtn.onclick = async () => {
+    if (running) return;
+    const alsoDrills = backdrop.querySelector('input[name="rb-mode"]:checked')?.value === 'fc_and_drills';
+    running = true;
+    startBtn.disabled = true;
+    startBtn.textContent = '正在逐段全量拆解中...';
+    statusBox.classList.remove('hidden');
+    statusBox.textContent = '正在准备复习资料分段...';
+
+    try {
+      const res = await rebuildFlashcardsFromExistingNotes({
+        courseName: deck.name,
+        notesText: fullNotesText,
+        alsoGenerateDrills: alsoDrills,
+        aiConfig: aiCfg,
+        onProgress: msg => { statusBox.textContent = msg; }
+      });
+      if (!res.flashcards || res.flashcards.length === 0) {
+        throw new Error('未能拆出有效知识卡，请稍后重试');
+      }
+      app.store.replaceDeckFlashcards(deck.id, res.flashcards, res.cards);
+      running = false;
+      backdrop.remove();
+      app.showToast(`全量重拆成功！共生成 ${res.flashcards.length} 张知识卡${res.cards.length > 0 ? ` + ${res.cards.length} 道强化题` : ''}`);
+      openFlashcardGroupsHub(app, deck.id, resolveDiagramKey);
+    } catch (err) {
+      running = false;
+      startBtn.disabled = false;
+      startBtn.textContent = '重试全量拆解';
+      statusBox.textContent = err?.message || '拆解中断，请检查网络或 API Key 后重试';
+      app.showToast(err?.message || '全量拆解失败');
+    }
+  };
 }
 
 function openGroupActionModal(app, grp, onReview, onRedo) {
@@ -498,7 +754,7 @@ function openGroupActionModal(app, grp, onReview, onRedo) {
 function launchFlashcardGroup(app, deckId, groupIdx, resolveDiagramKey, { mode = 'study' } = {}) {
   const deck = app.store.data.decks.find(d => d.id === deckId);
   if (!deck) return;
-  const allFcs = Array.isArray(deck.flashcards) ? deck.flashcards : [];
+  const allFcs = app.store.getOrderedFlashcards(deck);
   const groupSize = Math.max(5, Number(deck.fcGroupSize || 15));
   const totalGroups = Math.ceil(allFcs.length / groupSize);
   const slice = allFcs.slice(groupIdx * groupSize, (groupIdx + 1) * groupSize);
@@ -694,7 +950,7 @@ function launchFlashcardGroup(app, deckId, groupIdx, resolveDiagramKey, { mode =
             </div>
 
             <div class="flashcard-front-text">
-              ${escapeHtml(fc.front)}
+              ${formatFrontText(fc.front)}
             </div>
 
             <div class="fold-hint-pill" id="fc-fold-hint">

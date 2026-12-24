@@ -593,6 +593,64 @@ export class StudyStore {
     }
   }
 
+  getOrderedFlashcards(deck) {
+    const allFcs = Array.isArray(deck?.flashcards) ? deck.flashcards : [];
+    if (!deck?.fcShuffled || allFcs.length <= 1) return allFcs;
+    const order = Array.isArray(deck.fcShuffleOrder) ? deck.fcShuffleOrder : [];
+    if (order.length === 0) return allFcs;
+    const map = new Map(allFcs.map(f => [f.id, f]));
+    const ordered = [];
+    const seen = new Set();
+    for (const id of order) {
+      const f = map.get(id);
+      if (f && !seen.has(id)) {
+        ordered.push(f);
+        seen.add(id);
+      }
+    }
+    for (const f of allFcs) {
+      if (!seen.has(f.id)) ordered.push(f);
+    }
+    return ordered;
+  }
+
+  setDeckFcShuffle(deckId, enabled, forceReshuffle = false) {
+    const deck = this.data.decks.find(d => d.id === deckId);
+    if (!deck) return;
+    const allFcs = Array.isArray(deck.flashcards) ? deck.flashcards : [];
+    if (enabled) {
+      if (!deck.fcShuffled || forceReshuffle || !Array.isArray(deck.fcShuffleOrder) || deck.fcShuffleOrder.length !== allFcs.length) {
+        const ids = allFcs.map(f => f.id);
+        for (let i = ids.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [ids[i], ids[j]] = [ids[j], ids[i]];
+        }
+        deck.fcShuffleOrder = ids;
+      }
+      deck.fcShuffled = true;
+      deck.fcGroups = {};
+    } else {
+      deck.fcShuffled = false;
+      deck.fcGroups = {};
+    }
+    this.save();
+  }
+
+  replaceDeckFlashcards(deckId, rawFlashcards = [], appendRawCards = []) {
+    const deck = this.data.decks.find(d => d.id === deckId);
+    if (!deck) return null;
+    deck.flashcards = (rawFlashcards || []).map(initCardSRS);
+    deck.fcGroups = {};
+    deck.fcShuffled = false;
+    deck.fcShuffleOrder = [];
+    if (Array.isArray(appendRawCards) && appendRawCards.length > 0) {
+      if (!Array.isArray(deck.cards)) deck.cards = [];
+      deck.cards.push(...appendRawCards.map(initCardSRS));
+    }
+    this.save();
+    return deck;
+  }
+
   saveDeckFcGroupProgress(deckId, groupIdx, stateObj) {
     const deck = this.data.decks.find(d => d.id === deckId);
     if (!deck) return;
