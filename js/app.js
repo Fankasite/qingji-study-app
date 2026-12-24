@@ -38,8 +38,8 @@ import { openAiTutorModal } from './ai_tutor.js';
 import { saveImageAsset, listDeckImages, deleteDeckImages, openImageLightbox, hydrateMediaContainers } from './media_store.js';
 import { generateQrSvg } from './qrcode_gen.js';
 
-const APP_VERSION = '2.3.5';
-const APP_BUILD = 16;
+const APP_VERSION = '2.3.6';
+const APP_BUILD = 17;
 const FEEDBACK_EMAIL = '3154474779@qq.com';
 const GITHUB_REPO_URL = 'https://github.com/Fankasite/qingji-study-app';
 const DIRECT_APK_URL = 'https://fankasite.github.io/qingji-study-app/downloads/qingji-study-app.apk';
@@ -47,6 +47,15 @@ const SAVED_SESSIONS_KEY = 'qingji_saved_sessions_v1';
 const SEEN_CHANGELOG_KEY = 'qingji_seen_changelog_build';
 
 const CHANGELOG_HISTORY = [
+  {
+    version: '2.3.6',
+    build: 17,
+    date: '2026-12-24',
+    items: [
+      '彻底根治理工科公式课程（如含 \\frac、\\varphi、\\omega、\\kappa、\\( ... \\) 等 LaTeX 公式）在全量拆卡/出题时的「Bad escaped character in JSON」报错：新增智能 LaTeX 反斜杠自动修复 + 尾部截断抢救机制',
+      '全量重拆与导入升级「3 路并行提速 + 单段自动重试与容错」：20 多段超长复习资料拆解速度提升约 3 倍，且绝不会再因某一段偶发格式异常中断整门课的拆解进度'
+    ]
+  },
   {
     version: '2.3.5',
     build: 16,

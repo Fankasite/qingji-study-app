@@ -296,23 +296,161 @@ export function splitMaterialIntoChunks(rawText, maxChars = 2000, maxChunks = 36
   return chunks;
 }
 
-/** 稳健提取 JSON 数组 */
-function extractJsonArray(content) {
+/**
+ * 智能修复大模型返回 JSON 中的 LaTeX 单反斜杠转义（如 \frac, \theta, \varphi, \omega, \kappa, \(, \)）与字符串内裸换行，
+ * 彻底根治理工科公式课程常见的 "Bad escaped character in JSON" 报错！
+ */
+function repairJsonString(raw) {
+  let out = '';
+  let inStr = false;
+  const len = raw.length;
+
+  for (let i = 0; i < len; i++) {
+    const ch = raw[i];
+    if (!inStr) {
+      if (ch === '"') inStr = true;
+      out += ch;
+      continue;
+    }
+
+    if (ch === '"') {
+      inStr = false;
+      out += ch;
+      continue;
+    }
+
+    if (ch === '\n') { out += '\\n'; continue; }
+    if (ch === '\r') { out += '\\r'; continue; }
+    if (ch === '\t') { out += '\\t'; continue; }
+
+    if (ch === '\\') {
+      const nxt = i + 1 < len ? raw[i + 1] : '';
+      if (!nxt) {
+        out += '\\\\';
+        continue;
+      }
+      // 已正确双转义的反斜杠 \\：原样保留两个字符，绝不重复转义
+      if (nxt === '\\') {
+        out += '\\\\';
+        i++;
+        continue;
+      }
+      // 合法引号与斜杠转义
+      if (nxt === '"' || nxt === '/') {
+        out += '\\' + nxt;
+        i++;
+        continue;
+      }
+      // 合法 \uXXXX
+      if (nxt === 'u' && /^[0-9a-fA-F]{4}/.test(raw.slice(i + 2, i + 6))) {
+        out += raw.slice(i, i + 6);
+        i += 5;
+        continue;
+      }
+      // 区分正常 JSON 控制转义 (\n \r \t \b \f) 与碰巧同字母开头的 LaTeX 命令 (\frac \theta \times \beta \rho \nu ...)
+      if ('nrtbf'.includes(nxt)) {
+        const rest = raw.slice(i + 2, i + 12);
+        const isLatexCmd =
+          (nxt === 'f' && /^(rac|orall|lat|rown)/i.test(rest)) ||
+          (nxt === 't' && /^(heta|imes|an(?![a-z])|au(?![a-z])|ext|ilde|o(?![a-z])|riangle|op(?![a-z]))/.test(rest)) ||
+          (nxt === 'b' && /^(eta|ar(?![a-z])|f(?![a-z])|ig|inom|old|m(?![a-z])|ullet|ot(?![a-z]))/.test(rest)) ||
+          (nxt === 'r' && /^(ho|ight|angle|m(?![a-z]))/.test(rest)) ||
+          (nxt === 'n' && /^(u(?![a-z])|eq|abla|ot|orm|i(?![a-z])|mid)/.test(rest));
+        if (isLatexCmd) {
+          out += '\\\\' + nxt;
+        } else {
+          out += '\\' + nxt;
+        }
+        i++;
+        continue;
+      }
+      // 其余所有非合法 JSON 转义（如 \( \) \phi \varphi \omega \kappa \alpha \Delta \cos \sin \sqrt \_ \%）全部自动补双反斜杠
+      out += '\\\\' + nxt;
+      i++;
+      continue;
+    }
+
+    out += ch;
+  }
+  return out;
+}
+
+/** 终极兜底：若数组尾部截断或个别条目损坏，逐个抢救数组中所有完整的 {...} JSON 对象 */
+function salvageJsonArrayObjects(raw) {
+  const results = [];
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  let objStart = -1;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inStr) {
+      if (esc) { esc = false; continue; }
+      if (ch === '\\') { esc = true; continue; }
+      if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{') {
+      if (depth === 0) objStart = i;
+      depth++;
+    } else if (ch === '}') {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0 && objStart !== -1) {
+          const chunk = raw.slice(objStart, i + 1).replace(/,\s*([}\]])/g, '$1');
+          try {
+            const obj = JSON.parse(repairJsonString(chunk));
+            if (obj && typeof obj === 'object') results.push(obj);
+          } catch {
+            // skip single broken item
+          }
+          objStart = -1;
+        }
+      }
+    }
+  }
+  return results;
+}
+
+/** 稳健提取 JSON 数组（内置 LaTeX 转义自动修复 + 截断抢救机制） */
+export function extractJsonArray(content) {
   let text = (content || '').trim();
   const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fence) text = fence[1].trim();
   const start = text.indexOf('[');
-  const end = text.lastIndexOf(']');
-  if (start === -1 || end === -1 || end <= start) {
+  if (start === -1) {
     throw new Error('模型未返回有效 JSON 数组');
   }
-  const sliced = text.slice(start, end + 1).replace(/,\s*([}\]])/g, '$1');
-  const parsed = JSON.parse(sliced);
-  if (!Array.isArray(parsed)) throw new Error('解析结果不是数组');
-  return parsed;
+  const end = text.lastIndexOf(']');
+  const sliced = (end > start ? text.slice(start, end + 1) : text.slice(start)).replace(/,\s*([}\]])/g, '$1');
+
+  // 1. 先尝试直接解析
+  try {
+    const parsed = JSON.parse(sliced);
+    if (Array.isArray(parsed)) return parsed;
+  } catch {
+    // fall through to repair
+  }
+
+  // 2. 自动修复 LaTeX 单反斜杠与裸换行后再解析
+  try {
+    const repaired = repairJsonString(sliced);
+    const parsed = JSON.parse(repaired);
+    if (Array.isArray(parsed)) return parsed;
+  } catch {
+    // fall through to object salvager
+  }
+
+  // 3. 若被 max_tokens 截断或单条格式损坏，逐个抢救完整对象
+  const salvaged = salvageJsonArrayObjects(sliced);
+  if (salvaged.length > 0) return salvaged;
+
+  throw new Error('模型返回格式异常，已自动尝试修复但仍无法解析 JSON');
 }
 
-/** 稳健提取 JSON 对象 */
+/** 稳健提取 JSON 对象（内置 LaTeX 转义自动修复） */
 function extractJsonObject(content) {
   let text = (content || '').trim();
   const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -326,8 +464,44 @@ function extractJsonObject(content) {
   try {
     return JSON.parse(sliced);
   } catch {
-    return { sectionTitle: '重点复习总结', summaryMarkdown: text, flashcards: [] };
+    try {
+      return JSON.parse(repairJsonString(sliced));
+    } catch {
+      return { sectionTitle: '重点复习总结', summaryMarkdown: text, flashcards: [] };
+    }
   }
+}
+
+/** 并发池辅助：保持返回顺序一致，大幅提速多段长文档拆解（默认并发 3） */
+async function runWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  const workers = Array.from({ length: limit }, async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+/** 带自动重试的 JSON 数组调用（遇到偶发格式波动自动重试 1 次） */
+async function callModelForJsonArray(params) {
+  let lastErr = null;
+  for (let t = 0; t < 2; t++) {
+    try {
+      const out = await callModelOnce(params);
+      return extractJsonArray(out);
+    } catch (err) {
+      lastErr = err;
+      // 认证/余额等硬错误不盲目重试，立即抛出
+      if (/401|402|403|API Key/i.test(String(err?.message || ''))) throw err;
+      if (t === 0) await sleep(600);
+    }
+  }
+  throw lastErr;
 }
 
 /** 清洗并校验 AI 生成的每道题目 */
@@ -762,61 +936,77 @@ export async function runSmartImportPipeline({
   }
 
   const chunks = hasText ? splitMaterialIntoChunks(rawText, 2000, 36) : [];
+  const concurrency = aiConfig?.provider === 'gemini' || aiConfig?.provider === 'zhipu' ? 2 : 3;
 
-  // 第 1 步：逐段 100% 全覆盖原子化拆解所有知识卡（不限张数、绝不漏章！）
-  const chunkFlashcardsMap = [];
-  for (let i = 0; i < chunks.length; i++) {
-    report(`【第1步 · 全量拆知识卡】正在原子化拆解第 ${i + 1}/${chunks.length} 段全部必背考点（已拆 ${flashcards.length} 张）...`);
+  // 第 1 步：逐段 100% 全覆盖原子化拆解所有知识卡（并发提速 + 自动修复 LaTeX JSON + 单段容错）
+  let fcDone = 0;
+  let fcTotalLive = 0;
+  const chunkFlashcardsMap = await runWithConcurrency(chunks, concurrency, async (chunkText, i) => {
+    report(`【第1步 · 全量拆知识卡】进度 ${fcDone}/${chunks.length} 段（已拆 ${fcTotalLive} 张）...`);
     const segCards = [];
     try {
-      const fcOut = await callModelOnce({
+      const fcArr = await callModelForJsonArray({
         systemPrompt: FLASHCARD_EXHAUSTIVE_PROMPT,
-        userText: `课程：《${courseName}》\n以下是整份复习资料的第 ${i + 1}/${chunks.length} 段，请将该段中【所有】必背定义、1/2/3/4 分点列举、公式、步骤与对比全部拆成独立知识卡，绝不遗漏任何考点（仅返回 JSON 数组）：\n\n${chunks[i]}`,
+        userText: `课程：《${courseName}》\n以下是整份复习资料的第 ${i + 1}/${chunks.length} 段，请将该段中【所有】必背定义、1/2/3/4 分点列举、公式、步骤与对比全部拆成独立知识卡，绝不遗漏任何考点（仅返回 JSON 数组，公式反斜杠请双写转义）：\n\n${chunkText}`,
         aiConfig
       });
-      const fcArr = extractJsonArray(fcOut);
       fcArr.forEach((f, k) => {
-        const clean = sanitizeFlashcard(f, flashcards.length + k);
-        if (clean) {
-          flashcards.push(clean);
-          segCards.push(clean);
-        }
+        const clean = sanitizeFlashcard(f, i * 100 + k);
+        if (clean) segCards.push(clean);
       });
-    } catch {
-      // 单段解析异常不阻断后续段落
+      fcTotalLive += segCards.length;
+    } catch (err) {
+      if (/401|402|403|API Key/i.test(String(err?.message || ''))) throw err;
     }
-    chunkFlashcardsMap.push(segCards);
+    fcDone++;
+    report(`【第1步 · 全量拆知识卡】已完成 ${fcDone}/${chunks.length} 段（已拆 ${fcTotalLive} 张）...`);
+    return segCards;
+  });
+  for (const seg of chunkFlashcardsMap) {
+    if (Array.isArray(seg)) flashcards.push(...seg);
   }
 
-  // 第 2 步：围绕每一段的原文与知识卡清单，多角度一鱼多吃生成四大专项强化记忆题
-  for (let i = 0; i < chunks.length; i++) {
-    report(`【第2步 · 多角度专项强化】正在为第 ${i + 1}/${chunks.length} 段考点多维度出题（已拆 ${flashcards.length} 张知识卡 · 已出 ${cards.length} 题）...`);
+  // 第 2 步：围绕每一段的原文与知识卡清单，多角度一鱼多吃生成四大专项强化记忆题（并发提速 + 单段容错）
+  let qDone = 0;
+  let qTotalLive = 0;
+  const chunkQuizResults = await runWithConcurrency(chunks, concurrency, async (chunkText, i) => {
+    report(`【第2步 · 多角度专项强化】进度 ${qDone}/${chunks.length} 段（已拆 ${flashcards.length} 卡 · 已出 ${qTotalLive} 题）...`);
     const segFcs = chunkFlashcardsMap[i] || [];
     const fcHint = segFcs.length > 0
       ? `\n\n【本段已拆出的必背知识卡清单（请重点围绕这些考点一鱼多吃多角度出题强化记忆）】：\n${segFcs.map((f, idx) => `${idx + 1}. ${f.front}`).join('\n')}`
       : '';
-    const out = await callModelOnce({
-      systemPrompt: QUIZ_SYSTEM_PROMPT,
-      userText: `课程名称：《${courseName}》\n以下是第 ${i + 1}/${chunks.length} 段重点复习资料，请按“多维度反复强化记忆”原则编纂单选/多选/填空/判断/论述专项题（同一核心考点可同时出现在多个专项中，仅返回 JSON 数组）：\n\n${chunks[i]}${fcHint}`,
-      aiConfig
-    });
-    const arr = extractJsonArray(out);
-    arr.forEach((r, k) => {
-      const c = sanitizeAiCard(r, cards.length + k);
-      if (c) cards.push(c);
-    });
+    const segQuestions = [];
+    try {
+      const arr = await callModelForJsonArray({
+        systemPrompt: QUIZ_SYSTEM_PROMPT,
+        userText: `课程名称：《${courseName}》\n以下是第 ${i + 1}/${chunks.length} 段重点复习资料，请按“多维度反复强化记忆”原则编纂单选/多选/填空/判断/论述专项题（同一核心考点可同时出现在多个专项中，仅返回 JSON 数组，公式反斜杠请双写转义）：\n\n${chunkText}${fcHint}`,
+        aiConfig
+      });
+      arr.forEach((r, k) => {
+        const c = sanitizeAiCard(r, i * 100 + k);
+        if (c) segQuestions.push(c);
+      });
+      qTotalLive += segQuestions.length;
+    } catch (err) {
+      if (/401|402|403|API Key/i.test(String(err?.message || ''))) throw err;
+    }
+    qDone++;
+    report(`【第2步 · 多角度专项强化】已完成 ${qDone}/${chunks.length} 段（已拆 ${flashcards.length} 卡 · 已出 ${qTotalLive} 题）...`);
+    return segQuestions;
+  });
+  for (const seg of chunkQuizResults) {
+    if (Array.isArray(seg)) cards.push(...seg);
   }
 
   for (let b = 0; b < imageBatches.length; b++) {
     report(`正在识别附加图片第 ${b + 1}/${imageBatches.length} 批原图并拆解知识卡与考题...`);
     try {
-      const fcOut = await callModelOnce({
+      const fcArr = await callModelForJsonArray({
         systemPrompt: FLASHCARD_EXHAUSTIVE_PROMPT,
         userText: `课程名称：《${courseName}》\n请识别照片中的复习资料，把所有必背概念、公式与分点全部拆解为独立知识卡（仅返回 JSON 数组）。`,
         images: imageBatches[b],
         aiConfig
       });
-      const fcArr = extractJsonArray(fcOut);
       fcArr.forEach((f, k) => {
         const clean = sanitizeFlashcard(f, flashcards.length + k);
         if (clean) flashcards.push(clean);
@@ -824,17 +1014,20 @@ export async function runSmartImportPipeline({
     } catch {
       // ignore image flashcard fallback
     }
-    const out = await callModelOnce({
-      systemPrompt: QUIZ_SYSTEM_PROMPT,
-      userText: `课程名称：《${courseName}》\n请识别照片中的复习资料并按“多角度强化记忆”原则编纂高质量专项题（仅返回 JSON 数组）。`,
-      images: imageBatches[b],
-      aiConfig
-    });
-    const arr = extractJsonArray(out);
-    arr.forEach((r, k) => {
-      const c = sanitizeAiCard(r, cards.length + k);
-      if (c) cards.push(c);
-    });
+    try {
+      const arr = await callModelForJsonArray({
+        systemPrompt: QUIZ_SYSTEM_PROMPT,
+        userText: `课程名称：《${courseName}》\n请识别照片中的复习资料并按“多角度强化记忆”原则编纂高质量专项题（仅返回 JSON 数组）。`,
+        images: imageBatches[b],
+        aiConfig
+      });
+      arr.forEach((r, k) => {
+        const c = sanitizeAiCard(r, cards.length + k);
+        if (c) cards.push(c);
+      });
+    } catch (err) {
+      if (/401|402|403|API Key/i.test(String(err?.message || ''))) throw err;
+    }
   }
 
   const expCnt = await appendExpandedStep(rawText);
@@ -844,6 +1037,7 @@ export async function runSmartImportPipeline({
 
 /**
  * 老课程一键全量补全引擎：直接基于本课程已保存的完整「复习资料」逐段全量重拆知识卡（可选同步补充多角度四大专项题）
+ * 内置：LaTeX 公式 JSON 自动修复 + 并发 3 路加速 + 单段自动重试与容错（绝不因某 1 段异常丢弃其余段落！）
  */
 export async function rebuildFlashcardsFromExistingNotes({
   courseName = '专业课',
@@ -860,44 +1054,77 @@ export async function rebuildFlashcardsFromExistingNotes({
   const flashcards = [];
   const cards = [];
   const report = msg => { if (onProgress) onProgress(msg); };
-  const chunkFlashcardsMap = [];
+  const concurrency = aiConfig?.provider === 'gemini' || aiConfig?.provider === 'zhipu' ? 2 : 3;
 
-  for (let i = 0; i < chunks.length; i++) {
-    report(`【全量拆知识卡】正在逐段拆解第 ${i + 1}/${chunks.length} 段全部必背考点（已拆 ${flashcards.length} 张）...`);
+  let fcDone = 0;
+  let fcTotalLive = 0;
+  let fcFailed = 0;
+  let lastFatalErr = null;
+
+  const chunkFlashcardsMap = await runWithConcurrency(chunks, concurrency, async (chunkText, i) => {
+    report(`【全量拆知识卡】正在并行拆解（已完成 ${fcDone}/${chunks.length} 段 · 已拆 ${fcTotalLive} 张）...`);
     const segCards = [];
-    const fcOut = await callModelOnce({
-      systemPrompt: FLASHCARD_EXHAUSTIVE_PROMPT,
-      userText: `课程：《${courseName}》\n以下是本课程完整复习资料的第 ${i + 1}/${chunks.length} 段，请把其中【所有】必背定义、概念、1/2/3/4 分点列举、公式、流程与对比全部拆成独立知识卡，绝不遗漏、不限张数（仅返回 JSON 数组）：\n\n${chunks[i]}`,
-      aiConfig
-    });
-    const fcArr = extractJsonArray(fcOut);
-    fcArr.forEach((f, k) => {
-      const clean = sanitizeFlashcard(f, flashcards.length + k);
-      if (clean) {
-        flashcards.push(clean);
-        segCards.push(clean);
-      }
-    });
-    chunkFlashcardsMap.push(segCards);
+    try {
+      const fcArr = await callModelForJsonArray({
+        systemPrompt: FLASHCARD_EXHAUSTIVE_PROMPT,
+        userText: `课程：《${courseName}》\n以下是本课程完整复习资料的第 ${i + 1}/${chunks.length} 段，请把其中【所有】必背定义、概念、1/2/3/4 分点列举、公式、流程与对比全部拆成独立知识卡，绝不遗漏、不限张数（仅返回 JSON 数组，LaTeX 公式反斜杠请双写转义）：\n\n${chunkText}`,
+        aiConfig
+      });
+      fcArr.forEach((f, k) => {
+        const clean = sanitizeFlashcard(f, i * 100 + k);
+        if (clean) segCards.push(clean);
+      });
+      fcTotalLive += segCards.length;
+    } catch (err) {
+      if (/401|402|403|API Key/i.test(String(err?.message || ''))) throw err;
+      fcFailed++;
+      lastFatalErr = err;
+    }
+    fcDone++;
+    report(`【全量拆知识卡】已完成 ${fcDone}/${chunks.length} 段（已拆 ${fcTotalLive} 张${fcFailed > 0 ? ` · ${fcFailed} 段跳过` : ''}）...`);
+    return segCards;
+  });
+
+  for (const seg of chunkFlashcardsMap) {
+    if (Array.isArray(seg)) flashcards.push(...seg);
+  }
+
+  if (flashcards.length === 0) {
+    throw lastFatalErr || new Error('未能拆出有效知识卡，请检查网络或 API Key 后重试');
   }
 
   if (alsoGenerateDrills) {
-    for (let i = 0; i < chunks.length; i++) {
-      report(`【多角度强化题】正在围绕第 ${i + 1}/${chunks.length} 段知识卡生成一鱼多吃专项题（已生成 ${cards.length} 题）...`);
+    let qDone = 0;
+    let qTotalLive = 0;
+    let qFailed = 0;
+    const chunkQuizResults = await runWithConcurrency(chunks, concurrency, async (chunkText, i) => {
+      report(`【多角度强化题】已完成 ${qDone}/${chunks.length} 段（已拆 ${flashcards.length} 卡 · 已出 ${qTotalLive} 题）...`);
       const segFcs = chunkFlashcardsMap[i] || [];
       const fcHint = segFcs.length > 0
         ? `\n\n【本段必背知识卡清单】：\n${segFcs.map((f, idx) => `${idx + 1}. ${f.front}`).join('\n')}`
         : '';
-      const out = await callModelOnce({
-        systemPrompt: QUIZ_SYSTEM_PROMPT,
-        userText: `课程名称：《${courseName}》\n请围绕第 ${i + 1}/${chunks.length} 段资料与必背考点，采用“一鱼多吃”多角度出齐单选/多选/填空/判断/论述强化题（仅返回 JSON 数组）：\n\n${chunks[i]}${fcHint}`,
-        aiConfig
-      });
-      const arr = extractJsonArray(out);
-      arr.forEach((r, k) => {
-        const c = sanitizeAiCard(r, cards.length + k);
-        if (c) cards.push(c);
-      });
+      const segQuestions = [];
+      try {
+        const arr = await callModelForJsonArray({
+          systemPrompt: QUIZ_SYSTEM_PROMPT,
+          userText: `课程名称：《${courseName}》\n请围绕第 ${i + 1}/${chunks.length} 段资料与必背考点，采用“一鱼多吃”多角度出齐单选/多选/填空/判断/论述强化题（仅返回 JSON 数组，LaTeX 公式反斜杠请双写转义）：\n\n${chunkText}${fcHint}`,
+          aiConfig
+        });
+        arr.forEach((r, k) => {
+          const c = sanitizeAiCard(r, i * 100 + k);
+          if (c) segQuestions.push(c);
+        });
+        qTotalLive += segQuestions.length;
+      } catch (err) {
+        if (/401|402|403|API Key/i.test(String(err?.message || ''))) throw err;
+        qFailed++;
+      }
+      qDone++;
+      report(`【多角度强化题】已完成 ${qDone}/${chunks.length} 段（已拆 ${flashcards.length} 卡 · 已出 ${qTotalLive} 题${qFailed > 0 ? ` · ${qFailed} 段跳过` : ''}）...`);
+      return segQuestions;
+    });
+    for (const seg of chunkQuizResults) {
+      if (Array.isArray(seg)) cards.push(...seg);
     }
   }
 

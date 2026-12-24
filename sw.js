@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qingji-study-pwa-v26';
+const CACHE_NAME = 'qingji-study-pwa-v27';
 const ASSETS = [
   './',
   './index.html',
